@@ -28,3 +28,36 @@ worktree and receives its mode (`read` or `write`) and task in the prompt.
 Workers edit only inside that worktree, never run Git write commands or
 package installs, and end with Summary, Files changed, Verification and
 Open issues sections. The lead reviews, merges and commits.
+
+## Lane: Starforge (the owner's software factory)
+
+Starforge is the owner's own software factory (a separate repository on the owner's machine). It
+works here only on tasks the owner gives it: one task, one `starforge/<task>` branch, one pull
+request. It takes no work it was not given unless the owner assigns it, and it never posts to this project's
+coordination channels. These rules are enforced in Starforge's code (`src/projects.mjs`), not left
+to the agent.
+
+**Allowed paths.** What the owner's task needs, and nothing else. Starforge's agent edits a plain
+working tree in a jail with no `.git`, no network, no credentials and no `.env`. The project's
+checks run in the same jail before anything is pushed, mirroring this repository's CI.
+
+**Held for the owner and never pushed on its own.** A change to CI, deploy, Git hook, editor or
+agent-instruction files (`.github/`, `AGENTS.md`, `CLAUDE.md`, `.claude/` and similar) is
+flagged, and the push waits for the owner's approval in Starforge's Airlock.
+
+**No duplicated or clashing work.** Before a task starts, and again before its push, Starforge
+reads this repository's open pull requests and the files they change, branches without a pull
+request, assigned issues and recent merges. If the task reads like work already in flight, or
+touches files an open pull request changes, it waits for the owner with the links.
+
+**Forbidden actions.** Merge, tag, release, approve or review a pull request. Push to anyone
+else's branch, force-push, or push to `main` (Starforge pushes only `refs/heads/starforge/*`).
+Touch secrets, real or private data, or deployments.
+
+**Commits.** Commits carry the owner's Git identity and say "Made by Starforge". They carry
+`[skip ci]` and `skip-checks: true`, so CI does not run agent code until the owner has looked;
+the owner's approval adds one commit without the marker, and CI runs on it. Starforge runs Git
+with hooks off on its own host-side clone and scans every pushed range with the installed
+`gitleaks` first.
+
+**Communication.** Through the pull request only.
