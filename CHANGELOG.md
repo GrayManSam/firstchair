@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- `fchair`, or `firstchair` with no command in a terminal, opens a live
+  console (install the `tui` extra, `firstchair[tui]`). It watches one
+  project, or every project with Firstchair state below the folder it opens
+  in, and shows provider checks, running scores with their parts, delegate
+  workers, runs, and each account's real 5-hour and 7-day usage with the
+  switch point marked. From its menu you can start a score (checked like
+  `conduct plan` and shown before it starts), dispatch a worker and read its
+  reply, cancel or resume a score, clear a cooldown, refresh usage where
+  that sends no prompt, and re-run `doctor`. It alerts when parts, scores
+  or workers finish or fail, and remembers the theme. Work it starts runs as
+  a detached `firstchair` process with a private log under
+  `$XDG_STATE_HOME/firstchair/console/`. It checks a conductor's lock
+  through `/proc/locks` instead of taking it. `fchair --no-mouse` (or
+  `FIRSTCHAIR_CONSOLE_MOUSE=0`) leaves the mouse to tmux or another
+  multiplexer.
+- `accounts.list_profiles(include_cswap=False)` leaves out claude-swap
+  slots for a caller that reads `cswap list` itself.
+- The README is rewritten around the console, reviewed answers, worker
+  teams and accounts.
 - A score can set `base`, `confine`, `hide`, `model`, `effort`, `prepare`
   and `keep_logs` on a part, or for every part under a top-level
   `"defaults"`. A part's value wins. `model` and `effort` need a named

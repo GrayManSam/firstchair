@@ -1,0 +1,768 @@
+"""The Firstchair console: a live dashboard for scores, workers and accounts.
+
+Layout follows claude-swap's dashboard: an always-visible monitor on top and
+a nested action menu below, with full-screen live views one key away. Every
+blocking read and action runs in a thread worker, so the screen never waits
+on Git, a lock file or ``cswap``.
+"""
+
+from __future__ import annotations
+
+from functools import partial
+from pathlib import Path
+from typing import Callable
+
+from rich.text import Text
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.reactive import reactive
+from textual.screen import Screen
+from textual.widgets import Footer, ListItem, ListView, Static
+from textual.worker import WorkerState
+
+from .. import __version__
+from . import control, engine, render
+from .modals import CSS as MODAL_CSS
+from .modals import ConfirmModal, ScoreForm, ScoreRequest, TextModal, WorkerForm, WorkerRequest
+from .theme import DARK, LIGHT, Palette
+
+CSS = MODAL_CSS + """
+Screen { background: $background; }
+
+#monitor {
+    height: auto;
+    max-height: 70%;
+    padding: 1 3;
+    background: $background;
+    border-bottom: solid $panel;
+    overflow-y: auto;
+}
+
+#menu-title, #list-title {
+    height: 1;
+    margin-top: 1;
+    padding: 0 3;
+    color: $secondary;
+}
+
+#menu, #items {
+    background: $background;
+    padding: 1 2 0 1;
+    scrollbar-size-vertical: 1;
+}
+
+#menu:focus, #items:focus { background-tint: $foreground 0%; }
+
+#menu ListItem, #items ListItem {
+    background: transparent;
+    padding: 0 1;
+    border-left: thick $background;
+}
+
+#items ListItem { margin-bottom: 1; }
+WorkersScreen #items ListItem, RunsScreen #items ListItem { margin-bottom: 0; }
+
+#menu ListItem.-highlight, #menu:focus ListItem.-highlight,
+#items ListItem.-highlight, #items:focus ListItem.-highlight {
+    color: $foreground;
+    background: $surface;
+    text-style: none;
+    border-left: thick $primary;
+}
+
+#items ListItem.flash { background: $panel; }
+
+ListItem Static.muted { color: $secondary; }
+"""
+
+HELP = """\
+Everywhere
+  ↑ ↓ or j k     move
+  enter          choose
+  esc            back
+  ?              this list
+  f              read everything again now
+  ctrl+t         dark or light theme (remembered)
+  q / ctrl+c     quit (from the dashboard, q; ctrl+c anywhere)
+
+  Run fchair --no-mouse (or set FIRSTCHAIR_CONSOLE_MOUSE=0) to leave the
+  mouse to tmux or another multiplexer.
+
+Dashboard
+  s  scores      w  workers      a  accounts
+  n  start a score               d  dispatch a worker
+
+Scores
+  enter  the conductor's output (for a score the console started)
+  c      cancel a running score (asks first)
+  r      resume a score whose conductor is gone (console-started scores)
+
+Workers
+  enter  the worker's reply, or its output while it runs
+
+Accounts
+  x  clear the highlighted account's cooldown
+  r  read usage again where that sends no prompt (Codex, cswap)
+
+The console reads the same records as conduct status, delegate list and
+auth usage. Work it starts runs as a normal firstchair process in the
+background and keeps going after the console closes. Its output and the
+replies of workers it dispatched stay in ~/.local/state/firstchair/console/,
+readable only by you.
+"""
+
+MenuEntries = list[tuple[str, str]]  # (label, action id)
+BACK = ("← back", "back")
+FLASH_S = 1.5
+
+
+def _score_key(score: engine.Score) -> str:
+    return f"{score.project}/{score.name}"
+
+
+class MenuItem(ListItem):
+    def __init__(self, label: str, action_id: str) -> None:
+        body = Static(label, markup=False)
+        if action_id == "back":
+            body.add_class("muted")
+        super().__init__(body)
+        self.action_id = action_id
+
+
+class Row(ListItem):
+    """One live row: a key (score, job or account), its text and a state signature."""
+
+    def __init__(self, key: str, text: Text, state: str = "") -> None:
+        super().__init__(Static(text))
+        self.key = key
+        self.state = state
+
+    def update(self, text: Text) -> None:
+        self.query_one(Static).update(text)
+
+
+class Monitor(Static):
+    def on_mount(self) -> None:
+        self.watch(self.app, "generation", lambda _g: self.refresh(layout=True))
+        self.watch(self.app, "theme", lambda _t: self.refresh(layout=True))
+
+    def render(self) -> Text:
+        app: FirstchairConsole = self.app  # type: ignore[assignment]
+        return render.monitor(app.snap, __version__, (self.size.width or 80) - 2, app.palette)
+
+
+class DashboardScreen(Screen):
+    BINDINGS = [
+        Binding("s", "app.open('scores')", "Scores"),
+        Binding("w", "app.open('workers')", "Workers"),
+        Binding("a", "app.open('accounts')", "Accounts"),
+        Binding("n", "app.start_score", "New score"),
+        Binding("d", "app.dispatch_worker", "Dispatch"),
+        Binding("question_mark", "app.help", "Help"),
+        Binding("escape,left", "menu_back", "Back", show=False),
+        Binding("q", "app.quit", "Quit"),
+        Binding("j", "cursor('down')", show=False),
+        Binding("k", "cursor('up')", show=False),
+    ]
+
+    app: "FirstchairConsole"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._stack: list[tuple[str, MenuEntries]] = []
+
+    def compose(self) -> ComposeResult:
+        yield Monitor(id="monitor")
+        yield Static("", id="menu-title")
+        yield ListView(id="menu")
+        yield Footer()
+
+    async def on_mount(self) -> None:
+        self.query_one("#menu", ListView).focus()
+        await self._push("menu", self._root())
+
+    def _root(self) -> MenuEntries:
+        return [
+            ("Watch scores", "scores"),
+            ("Watch workers", "workers"),
+            ("Accounts and usage", "accounts"),
+            ("Run history", "runs"),
+            ("Start a score…", "start-score"),
+            ("Dispatch a worker…", "dispatch"),
+            ("Cancel a running score…", "cancel-menu"),
+            ("Clear an account cooldown…", "cooldown-menu"),
+            ("Refresh usage (Codex and cswap, no prompt sent)", "refresh"),
+            ("Check providers (doctor)", "doctor"),
+            ("Theme…", "theme-menu"),
+            ("Keys and help", "help"),
+            ("Quit", "quit"),
+        ]
+
+    def _cancel_entries(self) -> MenuEntries:
+        entries = [(f"{s.name}  {s.project} · {s.done}/{len(s.parts)} parts", f"cancel:{_score_key(s)}")
+                   for s in self.app.snap.work.scores if s.running]
+        return entries + [BACK] if entries else [("no score is running", "back")]
+
+    def _cooldown_entries(self) -> MenuEntries:
+        cooling = [a for a in self.app.snap.accounts.accounts if a.cooldown_seconds]
+        if not cooling:
+            return [("no account is resting", "back")]
+        return [(f"{a.key}  rests {engine.format_duration(a.cooldown_seconds)}", f"cooldown:{a.key}")
+                for a in cooling] + [BACK]
+
+    def _theme_entries(self) -> MenuEntries:
+        current = self.app.theme
+        return [(f"{'●' if current == t.name else ' '} {label}", f"theme:{t.name}")
+                for label, t in (("dark", DARK), ("light", LIGHT))] + [BACK]
+
+    async def _push(self, title: str, entries: MenuEntries) -> None:
+        self._stack.append((title, entries))
+        await self._draw_menu()
+
+    async def _pop(self) -> None:
+        if len(self._stack) > 1:
+            self._stack.pop()
+            await self._draw_menu()
+
+    async def _draw_menu(self) -> None:
+        _title, entries = self._stack[-1]
+        self.query_one("#menu-title", Static).update(" › ".join(t for t, _ in self._stack))
+        menu = self.query_one("#menu", ListView)
+        await menu.clear()
+        await menu.extend(MenuItem(label, action) for label, action in entries)
+        menu.index = 0
+
+    async def on_list_view_selected(self, event: ListView.Selected) -> None:
+        if isinstance(event.item, MenuItem):
+            await self._dispatch(event.item.action_id)
+
+    async def _dispatch(self, action: str) -> None:
+        app = self.app
+        simple: dict[str, Callable[[], object]] = {
+            "scores": partial(app.action_open, "scores"),
+            "workers": partial(app.action_open, "workers"),
+            "accounts": partial(app.action_open, "accounts"),
+            "runs": partial(app.action_open, "runs"),
+            "start-score": app.action_start_score,
+            "dispatch": app.action_dispatch_worker,
+            "refresh": app.action_refresh_usage,
+            "doctor": app.check_seats,
+            "help": app.action_help,
+            "quit": app.exit,
+        }
+        if action == "back":
+            await self._pop()
+        elif action == "cancel-menu":
+            await self._push("cancel score", self._cancel_entries())
+        elif action.startswith("cancel:"):
+            key = action.split(":", 1)[1]
+            score = next((s for s in app.snap.work.scores if _score_key(s) == key), None)
+            await self._pop()
+            if score is not None:
+                app.confirm_cancel(score)
+        elif action == "cooldown-menu":
+            await self._push("clear cooldown", self._cooldown_entries())
+        elif action.startswith("cooldown:"):
+            app.clear_cooldown(action.split(":", 1)[1])
+            await self._pop()
+        elif action == "theme-menu":
+            await self._push("theme", self._theme_entries())
+        elif action.startswith("theme:"):
+            app.set_theme(action.split(":", 1)[1])
+            await self._pop()
+        else:
+            simple[action]()
+
+    async def action_menu_back(self) -> None:
+        await self._pop()
+
+    def action_cursor(self, direction: str) -> None:
+        menu = self.query_one("#menu", ListView)
+        menu.action_cursor_down() if direction == "down" else menu.action_cursor_up()
+
+
+class LiveList(Screen):
+    """A full-screen list that rebuilds from every snapshot and keeps the cursor.
+
+    A row whose state signature changes (a part finishing, an account
+    tipping over its switch point) flashes for a moment.
+    """
+
+    TITLE_TEXT = ""
+    EMPTY_TEXT = "nothing yet"
+    BINDINGS = [
+        Binding("escape,q", "app.pop_screen", "Back"),
+        Binding("question_mark", "app.help", "Help"),
+        Binding("j", "cursor('down')", show=False),
+        Binding("k", "cursor('up')", show=False),
+    ]
+
+    app: "FirstchairConsole"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._keys: list[str] = []
+
+    def compose(self) -> ComposeResult:
+        yield Static(self.TITLE_TEXT, id="list-title")
+        yield ListView(id="items")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.query_one("#items", ListView).focus()
+        self.watch(self.app, "generation", self._rebuild)
+        self.watch(self.app, "theme", self._rebuild)
+
+    def rows(self, width: int, palette: Palette) -> list[tuple[str, Text, str]]:
+        """(key, text, state signature) for every row."""
+        raise NotImplementedError
+
+    async def _rebuild(self, _value: object = None) -> None:
+        listview = self.query_one("#items", ListView)
+        rows = self.rows((self.size.width or 80) - 6, self.app.palette)
+        if not rows:
+            rows = [("", Text(self.EMPTY_TEXT, style=self.app.palette.muted), "")]
+        keys = [key for key, _, _ in rows]
+        if keys == self._keys:
+            for item, (_key, text, state) in zip(listview.query(Row), rows):
+                item.update(text)
+                if state != item.state:
+                    item.state = state
+                    self._flash(item)
+            return
+        previous = self.highlighted()
+        await listview.clear()
+        await listview.extend(Row(key, text, state) for key, text, state in rows)
+        self._keys = keys
+        listview.index = keys.index(previous) if previous in keys else 0
+
+    def _flash(self, item: Row) -> None:
+        if not item.has_class("flash"):
+            item.add_class("flash")
+            self.set_timer(FLASH_S, partial(item.remove_class, "flash"))
+
+    def highlighted(self) -> str | None:
+        item = self.query_one("#items", ListView).highlighted_child
+        return item.key if isinstance(item, Row) and item.key else None
+
+    def action_cursor(self, direction: str) -> None:
+        items = self.query_one("#items", ListView)
+        items.action_cursor_down() if direction == "down" else items.action_cursor_up()
+
+
+class ScoresScreen(LiveList):
+    TITLE_TEXT = "scores · running first · enter output · c cancel · r resume · n new"
+    EMPTY_TEXT = "No scores on file. Press n to start one, or run firstchair conduct run --lead claude …"
+    BINDINGS = [
+        *LiveList.BINDINGS,
+        Binding("enter", "output", "Output", priority=True),
+        Binding("c", "cancel", "Cancel score"),
+        Binding("r", "resume", "Resume"),
+        Binding("n", "app.start_score", "New score"),
+    ]
+
+    def rows(self, width: int, palette: Palette) -> list[tuple[str, Text, str]]:
+        return [
+            (_score_key(s), render.score_card(s, width, palette),
+             s.status + "|" + ",".join(p.status for p in s.parts))
+            for s in self.app.snap.work.scores
+        ]
+
+    def _score(self) -> engine.Score | None:
+        key = self.highlighted()
+        return next((s for s in self.app.snap.work.scores if _score_key(s) == key), None)
+
+    def action_cancel(self) -> None:
+        if (score := self._score()) is not None:
+            self.app.confirm_cancel(score)
+
+    def action_resume(self) -> None:
+        if (score := self._score()) is not None:
+            self.app.confirm_resume(score)
+
+    def action_output(self) -> None:
+        if (score := self._score()) is not None:
+            self.app.show_output(score.root, score.name, f"score {score.name}")
+
+
+class WorkersScreen(LiveList):
+    TITLE_TEXT = "delegate workers · running first · enter reply · d dispatch"
+    EMPTY_TEXT = "No delegate jobs on file. Press d to dispatch one."
+    BINDINGS = [
+        *LiveList.BINDINGS,
+        Binding("enter", "reply", "Reply", priority=True),
+        Binding("d", "app.dispatch_worker", "Dispatch"),
+    ]
+
+    def rows(self, width: int, palette: Palette) -> list[tuple[str, Text, str]]:
+        return [(f"{j.project}/{j.name}", render.job_line(j, palette), j.status) for j in self.app.snap.work.jobs]
+
+    def action_reply(self) -> None:
+        key = self.highlighted()
+        job = next((j for j in self.app.snap.work.jobs if f"{j.project}/{j.name}" == key), None)
+        if job is not None:
+            self.app.show_reply(job)
+
+
+class RunsScreen(LiveList):
+    TITLE_TEXT = "plan → review → synthesize runs"
+    EMPTY_TEXT = "No runs on file. Start one with firstchair run --provider …"
+
+    def rows(self, width: int, palette: Palette) -> list[tuple[str, Text, str]]:
+        return [(f"{r.project}/{r.run_id}", render.run_line(r, palette), r.status) for r in self.app.snap.work.runs]
+
+
+class AccountsScreen(LiveList):
+    TITLE_TEXT = "accounts · ┃ marks the switch point · x clear cooldown · r refresh usage"
+    EMPTY_TEXT = "No accounts yet. Add one with firstchair auth login PROVIDER NAME, or cswap add."
+    BINDINGS = [
+        *LiveList.BINDINGS,
+        Binding("x", "clear", "Clear cooldown"),
+        Binding("r", "app.refresh_usage", "Refresh usage"),
+    ]
+
+    def rows(self, width: int, palette: Palette) -> list[tuple[str, Text, str]]:
+        view = self.app.snap.accounts
+        return [(a.key, render.account_card(a, width, view, palette), a.status) for a in view.accounts]
+
+    def action_clear(self) -> None:
+        if key := self.highlighted():
+            self.app.clear_cooldown(key)
+
+
+SCREENS: dict[str, type[LiveList]] = {
+    "scores": ScoresScreen, "workers": WorkersScreen, "accounts": AccountsScreen, "runs": RunsScreen,
+}
+
+
+class FirstchairConsole(App):
+    TITLE = "firstchair"
+    CSS = CSS
+    ENABLE_COMMAND_PALETTE = False
+    BINDINGS = [
+        Binding("ctrl+c", "quit", "Quit", show=False, priority=True),
+        Binding("ctrl+t", "toggle_theme", "Theme", show=False),
+        Binding("f", "refresh_now", "Refresh", show=False),
+    ]
+
+    WORK_INTERVAL_S = 2.0
+    ACCOUNTS_INTERVAL_S = 30.0
+
+    generation: reactive[int] = reactive(0)
+
+    def __init__(self, start: Path, extra: tuple[Path, ...] = (), *, open_view: str | None = None) -> None:
+        super().__init__()
+        self._start, self._extra, self._open_view = start, extra, open_view
+        self.snap = engine.Snapshot()
+        self._busy: set[str] = set()
+        self._settings = control.load_settings()
+
+    @property
+    def palette(self) -> Palette:
+        return Palette.from_theme(self.current_theme)
+
+    @property
+    def projects(self) -> tuple[tuple[str, Path], ...]:
+        return self.snap.work.projects or engine.discover_projects(self._start, self._extra)
+
+    def on_mount(self) -> None:
+        self.register_theme(DARK)
+        self.register_theme(LIGHT)
+        saved = self._settings.get("theme")
+        self.theme = saved if saved in (DARK.name, LIGHT.name) else DARK.name
+        self.snap.seats = engine.seats_offline()
+        self.push_screen(DashboardScreen())
+        if self._open_view in SCREENS:
+            self.push_screen(SCREENS[self._open_view]())
+        self.set_interval(self.WORK_INTERVAL_S, self._poll_work)
+        self.set_interval(self.ACCOUNTS_INTERVAL_S, self._poll_accounts)
+        self._poll_work()
+        self._poll_accounts()
+        self.check_seats(quiet=True)
+
+    # -- lanes ----------------------------------------------------------------------
+
+    def _lane(self, name: str, read: Callable[[], object], apply: Callable[[object], None]) -> None:
+        """Run one read or action in a thread unless the same lane is still busy."""
+        if name in self._busy:
+            if name not in ("work", "accounts", "seats"):
+                self.notify("Still working on the last request", severity="warning")
+            return
+        self._busy.add(name)
+
+        def blocking() -> None:
+            try:
+                value = read()
+            finally:
+                self.call_from_thread(self._busy.discard, name)
+            self.call_from_thread(apply, value)
+
+        self.run_worker(blocking, thread=True, group=name, exit_on_error=False, name=name)
+
+    def _poll_work(self) -> None:
+        def apply(view: object) -> None:
+            assert isinstance(view, engine.WorkView)
+            for severity, message in engine.changes(self.snap.work, view):
+                self.notify(message, severity=severity, timeout=8 if severity == "error" else 5)
+            self.snap.work = view
+            self.generation += 1
+
+        projects = engine.discover_projects(self._start, self._extra)
+        self._lane("work", partial(engine.work, projects), apply)
+
+    def _poll_accounts(self) -> None:
+        def apply(view: object) -> None:
+            assert isinstance(view, engine.AccountsView)
+            self.snap.accounts = view
+            self.generation += 1
+
+        self._lane("accounts", engine.accounts, apply)
+
+    def check_seats(self, quiet: bool = False) -> None:
+        def apply(seats: object) -> None:
+            self.snap.seats = seats  # type: ignore[assignment]
+            self.snap.seats_checked = True
+            self.generation += 1
+            if not quiet:
+                ready = sum(1 for seat in self.snap.seats if seat.ready)
+                self.notify(f"{ready} of {len(self.snap.seats)} providers ready", title="Doctor")
+
+        if not quiet:
+            self.notify("Asking each provider for its version…", timeout=2)
+        self._lane("seats", engine.seats, apply)
+
+    def on_worker_state_changed(self, event) -> None:
+        if event.state is WorkerState.ERROR:
+            self._busy.discard(event.worker.group)
+            error = event.worker.error
+            message = str(error) if isinstance(error, control.ControlError) else f"{event.worker.name} failed: {error}"
+            self.notify(message, severity="error" if event.worker.group not in ("work", "accounts") else "warning",
+                        timeout=8)
+
+    # -- navigation ---------------------------------------------------------------------
+
+    def action_open(self, view: str) -> None:
+        screen = SCREENS[view]
+        if not isinstance(self.screen, screen):
+            self.push_screen(screen())
+
+    def action_help(self) -> None:
+        self.push_screen(TextModal("Keys and help", HELP))
+
+    def action_refresh_now(self) -> None:
+        self._poll_work()
+        self._poll_accounts()
+        self.notify("Reading everything again…", timeout=2)
+
+    def set_theme(self, name: str) -> None:
+        self.theme = name
+        try:
+            control.save_setting("theme", name)
+        except (OSError, ValueError) as error:
+            self.notify(f"Could not save the theme: {error}", severity="warning")
+
+    def action_toggle_theme(self) -> None:
+        self.set_theme(LIGHT.name if self.theme == DARK.name else DARK.name)
+
+    # -- accounts ---------------------------------------------------------------------
+
+    def action_refresh_usage(self) -> None:
+        def apply(keys: object) -> None:
+            count = len(keys)  # type: ignore[arg-type]
+            self.notify(f"Read usage for {count} account{'s' if count != 1 else ''}", title="Usage")
+            self._poll_accounts()
+
+        self.notify("Reading usage…", timeout=2)
+        self._lane("refresh", control.refresh_free_usage, apply)
+
+    def clear_cooldown(self, key: str) -> None:
+        def apply(cleared: object) -> None:
+            if cleared:
+                self.notify(f"{key} can be used again", title="Cooldown cleared")
+            else:
+                self.notify(f"{key} was not resting", severity="warning")
+            self._poll_accounts()
+
+        self._lane("cooldown", partial(control.clear_cooldown, key), apply)
+
+    # -- scores -------------------------------------------------------------------------
+
+    def confirm_cancel(self, score: engine.Score) -> None:
+        if not score.running:
+            self.notify(f"Score {score.name} is not running", severity="warning")
+            return
+        if score.conductor == "gone":
+            self.notify(
+                f"Score {score.name} has no live conductor. Press r to resume it, "
+                "or run firstchair conduct resume",
+                severity="warning", timeout=8,
+            )
+            return
+        owner = f"\n\nIt belongs to lead session {score.session}." if score.session else ""
+        message = (
+            f"Stop the running parts of {score.name} in {score.project}?{owner}\n\n"
+            "Parts already finished keep their results. The conductor marks the rest cancelled."
+        )
+
+        def answered(yes: bool | None) -> None:
+            if not yes:
+                return
+
+            def apply(_result: object) -> None:
+                self.notify(f"Asked the conductor of {score.name} to stop", title="Cancel")
+                self._poll_work()
+
+            self._lane("cancel", partial(control.cancel_score, score), apply)
+
+        self.push_screen(ConfirmModal("Cancel score", message, "Stop it"), answered)
+
+    def confirm_resume(self, score: engine.Score) -> None:
+        if not score.running or score.conductor != "gone":
+            self.notify(f"Score {score.name} does not need resuming", severity="warning")
+            return
+        if not control.can_resume(score):
+            self.notify(
+                f"The console did not start {score.name}. Resume it with "
+                f"firstchair conduct resume --name {score.name} --score FILE",
+                severity="warning", timeout=8,
+            )
+            return
+
+        def answered(yes: bool | None) -> None:
+            if yes:
+                self._lane("resume", partial(control.resume_score, score),
+                           lambda _log: self.notify(f"Resuming {score.name}", title="Resume"))
+
+        self.push_screen(ConfirmModal(
+            "Resume score",
+            f"Continue {score.name} in {score.project}? Completed parts are not run again.",
+            "Resume",
+        ), answered)
+
+    def action_start_score(self) -> None:
+        if not self.projects:
+            self.notify("No project to run a score in. Open the console inside a checkout.", severity="warning")
+            return
+        self.push_screen(ScoreForm(self.projects, self._settings.get("last_score", {})), self._score_requested)
+
+    def _score_requested(self, request: ScoreRequest | None) -> None:
+        if request is None:
+            return
+
+        def apply(plan: object) -> None:
+            assert isinstance(plan, control.ScorePlan)
+            self._confirm_plan(plan)
+
+        self._lane("plan", partial(
+            control.plan_score, request.root, request.score_path, request.lead, request.name,
+            request.limit, request.rotate,
+        ), apply)
+
+    def _confirm_plan(self, plan: control.ScorePlan) -> None:
+        palette = self.palette
+        body = Text()
+        body.append(f"{plan.name}", style=f"bold {palette.accent}")
+        body.append(f" in {plan.root.name} · lead {plan.lead} · {plan.limit} at once", style=palette.muted)
+        if plan.rotate:
+            body.append(" · rotating accounts", style=palette.muted)
+        for part in plan.parts:
+            body.append("\n  ")
+            body.append(str(part.get("name")), style=palette.foreground)
+            seat, provider = part.get("seat"), part.get("provider")
+            body.append(f"  {seat if seat == provider else f'{seat}→{provider}'} · {part.get('mode')}",
+                        style=palette.muted)
+            if part.get("after"):
+                body.append(f" · after {part['after']}", style=palette.muted)
+            body.append(f" · up to {engine.format_duration(float(str(part.get('timeout_seconds') or 0)))}",
+                        style=palette.muted)
+        writes = sum(1 for p in plan.parts if p.get("mode") == "write")
+        body.append("\n\nIt uses your real provider logins and quota.", style=palette.warn)
+        if writes:
+            body.append(f" {writes} write part{'s' if writes != 1 else ''} will leave branches to review.",
+                        style=palette.warn)
+
+        def answered(yes: bool | None) -> None:
+            if not yes:
+                return
+
+            def apply(_log: object) -> None:
+                self.notify(f"Score {plan.name} starting…", title="Score")
+                self._poll_work()
+                self._check_launch(plan.root, plan.name, f"Score {plan.name}")
+
+            self._settings["last_score"] = {"score": str(plan.score_path), "lead": plan.lead}
+            try:
+                control.save_setting("last_score", self._settings["last_score"])
+            except (OSError, ValueError):
+                pass
+            self._lane("launch", partial(control.launch_score, plan), apply)
+
+        self.push_screen(ConfirmModal("Start this score?", body, "Start"), answered)
+
+    LAUNCH_CHECK_S = 5.0
+
+    def _check_launch(self, root: Path, name: str, label: str) -> None:
+        """A few seconds after a launch, report a refusal that left no record behind."""
+
+        def check() -> None:
+            def apply(error: object) -> None:
+                if error:
+                    self.notify(f"{label} did not start: {error}", severity="error", timeout=12)
+
+            self._lane(f"check-{name}", partial(control.early_failure, root, name), apply)
+
+        self.set_timer(self.LAUNCH_CHECK_S, check)
+
+    def show_output(self, root: Path, name: str, label: str) -> None:
+        def apply(text: object) -> None:
+            if text:
+                self.push_screen(TextModal(f"Output of {label}", str(text)))
+            else:
+                self.notify(f"No console output for {label}. The console shows output only for "
+                            "work it started.", severity="warning", timeout=6)
+
+        self._lane("output", partial(control.launch_log, root, name), apply)
+
+    # -- workers --------------------------------------------------------------------------
+
+    def action_dispatch_worker(self) -> None:
+        if not self.projects:
+            self.notify("No project to work in. Open the console inside a checkout.", severity="warning")
+            return
+        self.push_screen(WorkerForm(self.projects), self._worker_requested)
+
+    def _worker_requested(self, request: WorkerRequest | None) -> None:
+        if request is None:
+            return
+
+        def apply(name: object) -> None:
+            self.notify(f"Worker {name} dispatched to {request.provider}", title="Worker")
+            self._poll_work()
+            self._check_launch(request.root, str(name), f"Worker {name}")
+
+        self._lane("dispatch", partial(
+            control.dispatch_worker, request.root, request.provider, request.mode, request.task, request.name,
+        ), apply)
+
+    def show_reply(self, job: engine.Job) -> None:
+        def read() -> tuple[str, str] | None:
+            reply = control.worker_reply(job)
+            if reply:
+                return f"Reply from {job.name} ({job.provider})", reply
+            log = control.launch_log(job.root, job.name)
+            if log:
+                return f"Output of {job.name} so far", log
+            return None
+
+        def apply(result: object) -> None:
+            if result:
+                title, body = result  # type: ignore[misc]
+                self.push_screen(TextModal(title, body))
+            else:
+                self.notify(
+                    f"No reply on file for {job.name}. The console keeps replies of workers it "
+                    "dispatched; for others, the lead's terminal has the reply.",
+                    severity="warning", timeout=6,
+                )
+
+        self._lane("reply", read, apply)
