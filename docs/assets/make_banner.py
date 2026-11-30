@@ -1,171 +1,290 @@
-"""Draw the README banner: a pixel-art note ensemble on a staff and the wordmark.
+"""Draw the README banner: the agent seats in a pixel-art lineup and the wordmark.
 
 Run from the repository root: python3 docs/assets/make_banner.py [OUT.png]
 Needs Pillow. Writes docs/assets/banner.png by default.
+
+Each avatar is an original character that nods to its maker's colors and
+motifs (Claude's terracotta starburst, Codex's terminal, Grok's slash,
+Copilot's pilot goggles, Antigravity floating in Google colors). None of
+them reproduces a logo. Firstchair's own conductor stands on the podium.
 """
+
 import sys
 
 from PIL import Image, ImageDraw
 
-W, H, S = 192, 50, 6          # grid size and pixel scale
+W, H, S = 212, 42, 6
 OUT = sys.argv[1] if len(sys.argv) > 1 else "docs/assets/banner.png"
+FLOOR = 35
 
 BG = (22, 23, 26, 255)
-STAFF = (58, 62, 68, 255)
 CHALK = (244, 241, 234, 255)
-EYE = (20, 20, 22, 255)
-INK = (16, 16, 18, 255)
+EYE = (18, 18, 20, 255)
+INK = (14, 14, 16, 255)
+FLOOR_C = (226, 221, 210, 255)
+
+
+def rgb(h, a=255):
+    h = h.lstrip("#")
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), a)
+
 
 def shade(c, f):
-    return tuple(int(v * f) for v in c[:3]) + (255,)
+    return tuple(max(0, min(255, int(v * f))) for v in c[:3]) + (255,)
+
 
 px: dict[tuple[int, int], tuple] = {}
+
+
 def put(x, y, c):
     if 0 <= x < W and 0 <= y < H:
         px[(x, y)] = c
+
 
 def rect(x, y, w, h, c):
     for i in range(w):
         for j in range(h):
             put(x + i, y + j, c)
 
-def line(x0, y0, x1, y1, c, t=1):
+
+def line(x0, y0, x1, y1, c):
     n = max(abs(x1 - x0), abs(y1 - y0))
     for k in range(n + 1):
-        x = round(x0 + (x1 - x0) * k / n)
-        y = round(y0 + (y1 - y0) * k / n)
-        rect(x, y, 1, t, c)
+        put(round(x0 + (x1 - x0) * k / n), round(y0 + (y1 - y0) * k / n), c)
 
-# ---- staff (drawn first, sprites cover it)
-STAFF_LINES = (21, 27, 33, 39, 45)
-for y in STAFF_LINES:
-    rect(4, y, 112, 1, STAFF)
-rect(4, 21, 1, 25, STAFF)
-rect(115, 21, 1, 25, STAFF); rect(113, 21, 1, 25, STAFF)
 
-HEAD = [
-    ".....######..",
-    "...##########",
-    ".############",
-    "#############",
-    "#############",
-    "############.",
-    "###########..",
-    ".#########...",
-    "...######....",
-]
-
-def note(x, y, color, stem=12):
-    """Head top-left at (x, y); returns the stem's top (x, y)."""
-    dark = shade(color, 0.62)
-    light = tuple(min(255, int(v * 1.22)) for v in color[:3]) + (255,)
-    for j, row in enumerate(HEAD):
+def sprite(x, y, rows, pal):
+    """Draw rows of palette letters with the bottom row at y; '.' is empty."""
+    top = y - len(rows) + 1
+    for j, row in enumerate(rows):
         for i, ch in enumerate(row):
-            if ch == "#":
-                c = color
-                if j >= 6 and i <= 6 or (i == 0 and j >= 3):
-                    c = dark
-                elif j <= 1 and 4 <= i <= 8:
-                    c = light
-                put(x + i, y + j, c)
-    # eyes: 2x2 with a glint
-    for ex in (x + 3, x + 7):
-        rect(ex, y + 3, 2, 2, EYE)
-        put(ex, y + 3, CHALK)
-    rect(x + 5, y + 6, 3, 1, shade(color, 0.45))
-    # stem on the right
-    top = y + 3 - stem
-    rect(x + 11, top, 2, stem, color)
-    return x + 11, top
+            if ch != ".":
+                put(x + i, top + j, pal[ch])
+    return top
 
-def beam(a, b, color, rows=(0,)):
-    x0, y0 = a; x1, y1 = b[0] + 1, b[1]
-    for x in range(x0, x1 + 1):
-        y = round(y0 + (y1 - y0) * (x - x0) / (x1 - x0))
-        for r in rows:
-            rect(x, y + r, 1, 2, color)
 
-def mini_note(x, y, c):
-    for (i, j) in [(2, 0), (3, 0), (2, 1), (4, 1), (2, 2), (2, 3), (0, 3), (1, 3), (0, 4), (1, 4)]:
-        put(x + i, y + j, c)
+def sparkle(x, y, c, r=2):
+    for d in range(-r, r + 1):
+        put(x + d, y, c)
+        put(x, y + d, c)
 
-def sparkle(x, y, c):
-    for d in (-2, -1, 1, 2):
-        put(x + d, y, c); put(x, y + d, c)
-    put(x, y, c)
 
-# ---- the ensemble
-TEAL = (95, 163, 154, 255)
-VIOLET = (154, 134, 201, 255)
-BRASS = (242, 170, 60, 255)
-ROSE = (208, 122, 110, 255)
-SAGE = (141, 179, 106, 255)
+# ---- the floor, with a break for the podium
+rect(6, FLOOR, 136, 1, FLOOR_C)
 
-# left pair: beamed eighths, rising
-a = note(8, 32, TEAL)
-b = note(27, 28, VIOLET)
-beam(a, b, shade(VIOLET, 0.85))
+# ---- Claude: terracotta critter with a starburst
+TERRA = rgb("D97757")
+CLAUDE = [
+    "......S.......",
+    "....S.S.S.....",
+    ".....SSS......",
+    "....S.S.S.....",
+    "......S.......",
+    "......B.......",
+    "..BBBBBBBBBB..",
+    ".BBLLBBBBBBBB.",
+    ".BBBeBBBBeBBB.",
+    "BBBBeBBBBeBBBB",
+    "BBBBBBBBBBBBBB",
+    ".BBBBBBBBBBBB.",
+    ".BBBBBBBBBBBB.",
+    ".DDDDDDDDDDDD.",
+    ".D.D......D.D.",
+    ".D.D......D.D.",
+]
+sprite(10, FLOOR - 1, CLAUDE, {
+    "B": TERRA, "D": shade(TERRA, 0.68), "L": shade(TERRA, 1.2), "e": EYE, "S": rgb("F0A07F"),
+})
 
-# right pair: beamed sixteenths, falling
-d = note(77, 25, ROSE)
-e = note(96, 30, SAGE)
-beam(d, e, shade(ROSE, 0.85), rows=(0, 3))
+# ---- Codex: a little robot whose face is a terminal
+FRAME = rgb("E6E7EA")
+CODEX = [
+    "......A.......",
+    "......A.......",
+    "..WWWWWWWWWW..",
+    ".WWWWWWWWWWWW.",
+    ".WSSSSSSSSSSW.",
+    ".WSgSSSSSSSSW.",
+    ".WSSgSSSSSSSW.",
+    ".WSgSSgggSSSW.",
+    ".WSSSSSSSSSSW.",
+    ".WWWWWWWWWWWW.",
+    "..DWWWWWWWWD..",
+    "....DDDDDD....",
+    "..WWWWWWWWWW..",
+    ".WWWWWWWWWWWW.",
+    ".DDDDDDDDDDDD.",
+    "..DD......DD..",
+    "..DD......DD..",
+]
+sprite(30, FLOOR - 1, CODEX, {
+    "W": FRAME, "D": shade(FRAME, 0.62), "S": rgb("121418"), "g": rgb("7DF0C2"), "A": rgb("9A9CA3"),
+})
 
-# the first chair: conductor quarter note in the spotlight
-CX, CY = 52, 19
-s = note(CX, CY, BRASS, stem=13)
-# top hat
-rect(CX + 3, CY - 1, 8, 1, INK)            # brim
-rect(CX + 4, CY - 6, 6, 5, INK)            # crown
-rect(CX + 4, CY - 2, 6, 1, (178, 52, 44, 255))  # band
-# arm + baton raised to the left, sparkle at the tip
-for k in range(1, 4):
-    put(CX - k, CY + 5 - k, BRASS)
-line(CX - 4, CY + 1, CX - 10, CY - 7, CHALK)
-sparkle(CX - 12, CY - 9, BRASS)
-# a small dais
-rect(CX - 3, 47, 19, 1, shade(BRASS, 0.75))
+# ---- Grok: near-black, with a white slash for a sash
+GROK_C = rgb("2E3036")
+GROK = [
+    "...RRRRRRRR..W",
+    "..RKKKKKKKKRW.",
+    ".RKKKKKKKKKKR.",
+    ".RKKKKKKKKKKR.",
+    ".RKKwKKKKwKKR.",
+    "RKKKwKKKKwKKKR",
+    "RKKKKKKKKKKWWR",
+    "RKKKKKKKKKWWKR",
+    ".RKKKKKKKWWKR.",
+    ".RKKKKKKWWKKR.",
+    ".RKKKKKWWKKKR.",
+    ".RRRRRWWRRRRR.",
+    "..RR.W....RR..",
+    "..RRW.....RR..",
+]
+sprite(84, FLOOR - 1, GROK, {
+    "K": GROK_C, "R": rgb("50535C"), "w": CHALK, "W": CHALK,
+})
 
-# floating notes around the ensemble
-mini_note(7, 12, shade(TEAL, 0.8))
-mini_note(20, 6, shade(VIOLET, 0.75))
-mini_note(98, 6, shade(ROSE, 0.8))
-mini_note(110, 12, shade(SAGE, 0.75))
+# ---- Copilot: GitHub purple, pilot cap and goggles
+PURPLE = rgb("8B5CF6")
+COPILOT = [
+    "...CCCCCCCC...",
+    "..CCCCCCCCCC..",
+    ".CCCCCCCCCCCC.",
+    ".BBBBBBBBBBBB.",
+    "BFFFFBBBBFFFFB",
+    "BFggFBBBBFggFB",
+    "BFgeFFFFFFgeFB",
+    "BFFFFBBBBFFFFB",
+    "BBBBBBBBBBBBBB",
+    ".BBBBBBBBBBBB.",
+    ".BBBBBBBBBBBBss",
+    ".DDDDDDDDDDDs.s",
+    "..DD......DD..s",
+    "..DD......DD...",
+]
+sprite(104, FLOOR - 1, COPILOT, {
+    "B": PURPLE, "D": shade(PURPLE, 0.62), "C": rgb("6B4A2E"), "F": rgb("D9DEE7"),
+    "g": rgb("9FD3FF"), "e": EYE, "s": CHALK,
+})
+
+# ---- Antigravity: Google blue, hovering, a four-color sparkle on top
+BLUE = rgb("4285F4")
+AGY = [
+    "......r.......",
+    "......r.......",
+    "....bb.yy.....",
+    "......g.......",
+    "......g.......",
+    "...BBBBBBBB...",
+    "..BBLLBBBBBB..",
+    ".BBBBBBBBBBBB.",
+    ".BBBeBBBBeBBB.",
+    ".BBBeBBBBeBBB.",
+    ".BBBBBBBBBBBB.",
+    "..BBBBBBBBBB..",
+    "...DDDDDDDD...",
+]
+sprite(124, FLOOR - 7, AGY, {
+    "B": BLUE, "D": shade(BLUE, 0.62), "L": shade(BLUE, 1.3), "e": EYE,
+    "r": rgb("EA4335"), "y": rgb("FBBC05"), "g": rgb("34A853"), "b": rgb("4285F4"),
+})
+# hover lines and a shadow on the floor
+for dx, dy in ((3, 0), (6, 2), (9, 0), (12, 2)):
+    rect(124 + dx, FLOOR - 5 + dy, 1, 1, shade(BLUE, 0.45))
+rect(126, FLOOR - 1, 10, 1, shade(BG, 0.55))
+
+# ---- Firstchair's conductor on the podium
+BRASS = rgb("F2AA3C")
+CONDUCTOR = [
+    "....kkkkkk....",
+    "....kkkkkk....",
+    "....kkkkkk....",
+    "....rrrrrr....",
+    "...kkkkkkkk...",
+    "..BBBBBBBBBB..",
+    ".BBLLBBBBBBBB.",
+    ".BBBeBBBBeBBB.",
+    ".BBBeBBBBeBBB.",
+    "BBBBBBBBBBBBBB",
+    "kkkkkwrrwkkkkk",
+    ".kkkkwwwwkkkk.",
+    ".kkkkkwwkkkkk.",
+    ".kkkkkkkkkkkk.",
+    "..kk......kk..",
+    "..kk......kk..",
+]
+CX = 57
+PODIUM_TOP = FLOOR - 3
+sprite(CX, PODIUM_TOP - 1, CONDUCTOR, {
+    "B": BRASS, "D": shade(BRASS, 0.66), "L": shade(BRASS, 1.25), "e": EYE,
+    "k": INK, "r": rgb("B2342C"), "w": CHALK,
+})
+cy = PODIUM_TOP - len(CONDUCTOR)          # top row of the conductor
+# raised arm and baton
+for k in range(1, 3):
+    put(CX - k, cy + 10 - k, BRASS)
+line(CX - 3, cy + 7, CX - 9, cy + 1, CHALK)
+sparkle(CX - 11, cy - 1, BRASS)
+# podium
+rect(CX - 3, PODIUM_TOP, 20, 3, rgb("3A3530"))
+rect(CX - 3, PODIUM_TOP, 20, 1, rgb("5A5148"))
+rect(CX + 4, PODIUM_TOP + 1, 6, 1, BRASS)   # a brass plate
+
+# ---- floating code glyphs instead of music
+GLYPHS = {
+    "lt": ["..#", ".#.", "#..", ".#.", "..#"],
+    "gt": ["#..", ".#.", "..#", ".#.", "#.."],
+    "sl": ["..#", "..#", ".#.", "#..", "#.."],
+    "lb": [".##", ".#.", "#..", ".#.", ".##"],
+    "rb": ["##.", ".#.", "..#", ".#.", "##."],
+    "dl": [".##", "##.", ".#.", ".##", "##."],
+    "us": ["...", "...", "...", "...", "###"],
+}
+
+
+def code(x, y, seq, c):
+    for g in seq:
+        for j, row in enumerate(GLYPHS[g]):
+            for i, ch in enumerate(row):
+                if ch == "#":
+                    put(x + i, y + j, c)
+        x += 4
+
+
+code(6, 6, ("lt", "sl", "gt"), shade(TERRA, 0.75))
+code(32, 3, ("lb", "rb"), shade(FRAME, 0.55))
+code(96, 4, ("dl", "us"), shade(PURPLE, 0.85))
+code(126, 6, ("lt", "gt"), shade(BLUE, 0.8))
 
 # ---- wordmark: chunky lowercase, 2-px stems, rows 0-9 (x-height rows 3-9)
 G = {
- "f": ["..###", ".##..", ".##..", "#####", ".##..", ".##..", ".##..", ".##..", ".##..", ".##.."],
- "i": ["##", "##", "..", "##", "##", "##", "##", "##", "##", "##"],
- "r": ["....", "....", "....", "##.##", "####.", "##...", "##...", "##...", "##...", "##..."],
- "s": ["......", "......", "......", ".#####", "##....", "##....", ".####.", "....##", "....##", "#####."],
- "t": [".....", ".##..", ".##..", "#####", ".##..", ".##..", ".##..", ".##..", ".##..", "..###"],
- "c": ["......", "......", "......", ".#####", "##....", "##....", "##....", "##....", "##....", ".#####"],
- "h": ["##....", "##....", "##....", "#####.", "##..##", "##..##", "##..##", "##..##", "##..##", "##..##"],
- "a": ["......", "......", "......", ".####.", "....##", ".#####", "##..##", "##..##", "##..##", ".#####"],
+    "f": ["..###", ".##..", ".##..", "#####", ".##..", ".##..", ".##..", ".##..", ".##..", ".##.."],
+    "i": ["##", "##", "..", "##", "##", "##", "##", "##", "##", "##"],
+    "r": ["....", "....", "....", "##.##", "####.", "##...", "##...", "##...", "##...", "##..."],
+    "s": ["......", "......", "......", ".#####", "##....", "##....", ".####.", "....##", "....##", "#####."],
+    "t": [".....", ".##..", ".##..", "#####", ".##..", ".##..", ".##..", ".##..", ".##..", "..###"],
+    "c": ["......", "......", "......", ".#####", "##....", "##....", "##....", "##....", "##....", ".#####"],
+    "h": ["##....", "##....", "##....", "#####.", "##..##", "##..##", "##..##", "##..##", "##..##", "##..##"],
+    "a": ["......", "......", "......", ".####.", "....##", ".#####", "##..##", "##..##", "##..##", ".#####"],
 }
 WORD = "firstchair"
 gap = 1
 width = sum(max(len(r) for r in G[ch]) for ch in WORD) + gap * (len(WORD) - 1)
-WX = 122 + (W - 122 - 4 - width) // 2
-WY = 18
+WX = 146 + (W - 146 - 4 - width) // 2
+WY = 14
+shadow = set()
 x = WX
 for ch in WORD:
     rows = G[ch]
-    gw = max(len(r) for r in rows)
     for j, row in enumerate(rows):
         for i, c in enumerate(row):
             if c == "#":
                 put(x + i, WY + j, CHALK)
-                # drop shadow
-                if (x + i + 1, WY + j + 1) not in px:
-                    px.setdefault((x + i + 1, WY + j + 1), (0, 0, 0, 0))
-    x += gw + gap
-# replace placeholder shadows with a real shadow color where not covered by letters
-for k, v in list(px.items()):
-    if v == (0, 0, 0, 0):
-        px[k] = (46, 44, 42, 255)
-# brass underline: the "first" in first chair
-first_w = sum(max(len(r) for r in G[c]) for c in 'first') + gap * 4
+                shadow.add((x + i + 1, WY + j + 1))
+    x += max(len(r) for r in rows) + gap
+for p in shadow:
+    if p not in px:
+        px[p] = (46, 44, 42, 255)
+first_w = sum(max(len(r) for r in G[c]) for c in "first") + gap * 4
 rect(WX, WY + 12, first_w, 1, BRASS)
 
 # ---- render
@@ -173,29 +292,29 @@ img = Image.new("RGBA", (W * S, H * S), (0, 0, 0, 0))
 mask = Image.new("L", img.size, 0)
 ImageDraw.Draw(mask).rounded_rectangle([0, 0, W * S - 1, H * S - 1], radius=30, fill=255)
 base = Image.new("RGBA", img.size, BG)
-glow = Image.new("RGBA", img.size, (0, 0, 0, 0))
-gd = ImageDraw.Draw(glow)
-# stepped pixel halo around the conductor
-hx, hy = 59, 22
-for r, al in ((21, 10), (16, 12), (11, 16)):
+
+
+def cells(layer, test, color):
+    d = ImageDraw.Draw(layer)
     for gy in range(H):
         for gx in range(W):
-            if (gx - hx) ** 2 + ((gy - hy) * 1.0) ** 2 <= r * r:
-                gd.rectangle([gx * S, gy * S, gx * S + S - 1, gy * S + S - 1], fill=(255, 205, 120, al))
-    glow = Image.alpha_composite(Image.new("RGBA", img.size, (0, 0, 0, 0)), glow)
-    layer = glow; glow = Image.new("RGBA", img.size, (0, 0, 0, 0)); gd = ImageDraw.Draw(glow)
+            if test(gx, gy):
+                d.rectangle([gx * S, gy * S, gx * S + S - 1, gy * S + S - 1], fill=color)
+
+
+# stepped halo behind the conductor and a pool of light on the floor
+hx, hy = CX + 6, 18
+for r, al in ((19, 10), (14, 12), (10, 16)):
+    layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    cells(layer, lambda gx, gy, r=r: (gx - hx) ** 2 + (gy - hy) ** 2 <= r * r, (255, 205, 120, al))
     base = Image.alpha_composite(base, layer)
 pool = Image.new("RGBA", img.size, (0, 0, 0, 0))
-pd = ImageDraw.Draw(pool)
-for gx in range(W):
-    for gy in range(44, 50):
-        if ((gx - 58) / 16) ** 2 + ((gy - 47) / 2.6) ** 2 <= 1:
-            pd.rectangle([gx * S, gy * S, gx * S + S - 1, gy * S + S - 1], fill=(255, 205, 120, 34))
-glow = Image.alpha_composite(glow, pool)
-base = Image.alpha_composite(base, glow)
+cells(pool, lambda gx, gy: ((gx - hx) / 18) ** 2 + ((gy - FLOOR) / 3) ** 2 <= 1, (255, 205, 120, 30))
+base = Image.alpha_composite(base, pool)
+
 d = ImageDraw.Draw(base)
-for (x, y), c in px.items():
-    d.rectangle([x * S, y * S, x * S + S - 1, y * S + S - 1], fill=c)
+for (gx, gy), c in px.items():
+    d.rectangle([gx * S, gy * S, gx * S + S - 1, gy * S + S - 1], fill=c)
 img.paste(base, (0, 0), mask)
 img.save(OUT)
 print(OUT, img.size)

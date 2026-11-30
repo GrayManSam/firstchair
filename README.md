@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner.png" alt="Firstchair: a pixel-art ensemble of music-note characters on a staff, with the conductor in a top hat raising a baton in the first chair" width="760">
+  <img src="docs/assets/banner.png" alt="Firstchair: pixel-art avatars for Claude Code, Codex, Grok Build, GitHub Copilot and Antigravity line up on a stage, with the Firstchair conductor in a top hat raising a baton on the podium" width="760">
 </p>
 
 # Firstchair

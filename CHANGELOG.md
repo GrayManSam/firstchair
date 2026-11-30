@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- The README opens with a pixel-art banner. `docs/assets/make_banner.py`
+- The README opens with a pixel-art banner: an avatar for each agent seat
+  and the Firstchair conductor on the podium. `docs/assets/make_banner.py`
   draws it with Pillow.
 
 - The roadmap opens with where Firstchair stands: what shipped since the
