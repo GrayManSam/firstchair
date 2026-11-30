@@ -122,7 +122,8 @@ class ReadGrokQuotaTest(unittest.TestCase):
         link.symlink_to(self.base / "private-tmp")
         from urllib.parse import quote
 
-        filed = self.home / "sessions" / quote(str(real), safe="")
+        # Grok files it under the fully resolved path (macOS temp folders are symlinks too).
+        filed = self.home / "sessions" / quote(os.path.realpath(real), safe="")
         filed.mkdir()
         quota._forget_grok_session(self.env, str(link / "firstchair-tty-abc"))
         self.assertFalse(filed.exists())
