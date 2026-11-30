@@ -108,8 +108,12 @@ def claude_failure(stdout: str) -> str:
     return "provider_exit"
 
 
-def list_profiles() -> list[dict[str, str]]:
-    """Every named sign-in on this machine, by provider then name."""
+def list_profiles(*, include_cswap: bool = True) -> list[dict[str, str]]:
+    """Every named sign-in on this machine, by provider then name.
+
+    ``include_cswap=False`` leaves out claude-swap slots, for a caller that
+    reads ``cswap list`` itself.
+    """
     root = profile_root()
     profiles: list[dict[str, str]] = []
     if root.exists() or root.is_symlink():
@@ -125,7 +129,8 @@ def list_profiles() -> list[dict[str, str]]:
     # claude-swap slots, when the bridge is enabled (FIRSTCHAIR_CSWAP=1).
     from . import cswap
 
-    profiles.extend(cswap.list_profiles())
+    if include_cswap:
+        profiles.extend(cswap.list_profiles())
     return profiles
 
 

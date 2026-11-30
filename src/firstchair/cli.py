@@ -78,6 +78,13 @@ class _Version(argparse.Action):
 
 
 def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
+    words = sys.argv[1:] if argv is None else argv
+    if prog == "firstchair" and (not words or words[0] == "console"):
+        # Bare `firstchair` in a terminal opens the console, as `fchair` does.
+        if words or (sys.stdin.isatty() and sys.stdout.isatty()):
+            from .console import main as console_main
+
+            return console_main(words[1:])
     parser = argparse.ArgumentParser(prog=prog)
     parser.add_argument(
         "--version", action=_Version, nargs=0, help="show the version and the commit it was built from",
@@ -88,6 +95,7 @@ def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
         help=f"This lead session's ID (default: ${SESSION_ENV}; run makes one when unset)",
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("console", help="Open the live console (also: fchair, or firstchair alone)")
     doctor = commands.add_parser("doctor", help="Discover providers and check their versions")
     doctor.add_argument("--offline", action="store_true", help="Only search PATH; do not run --version")
     run = commands.add_parser("run", help="Run a plan, review and synthesis workflow")

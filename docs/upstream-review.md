@@ -15,6 +15,11 @@ source code and is not Claude Swap.
 | Process lifetime | POSIX can replace the current process, while Windows uses subprocess waiting. Process checks verify identity rather than relying on the PID alone. | Define cancellation and recovery for each supported platform with synthetic processes before enabling live orchestration. |
 | State writes | The helper writes private temporary files in the destination directory and replaces the target after flushing. | Persist controller state separately. Use scoped atomic writes now and evaluate SQLite for recovery and concurrent claims. |
 
+The `fchair` console (2026-11-30) follows claude-swap's dashboard layout, a
+monitor above a nested menu with live full-screen views, and its bar glyphs.
+It is written for Firstchair, uses Firstchair's own design tokens and copies
+no claude-swap source.
+
 Maintain Firstchair independently. A fork would be useful for contributing a
 specific Claude Swap change upstream, while a later optional CLI bridge would
 keep Claude integration compatible with a standalone multi-provider controller.

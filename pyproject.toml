@@ -34,8 +34,12 @@ Documentation = "https://github.com/GrayManSam/firstchair/blob/main/docs/orchest
 Changelog = "https://github.com/GrayManSam/firstchair/blob/main/CHANGELOG.md"
 Issues = "https://github.com/GrayManSam/firstchair/issues"
 
+[project.optional-dependencies]
+tui = ["textual>=8.2.8,<9"]
+
 [project.scripts]
 firstchair = "firstchair.cli:main"
+fchair = "firstchair.console:main"
 # Formerly TriadMux. Remove in the next minor release.
 triadmux = "firstchair.cli:legacy_main"
 
