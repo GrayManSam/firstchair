@@ -58,7 +58,8 @@ to counted usage.
 | Provider | Checked version | Command | Fields read |
 | --- | --- | --- | --- |
 | Codex CLI | 0.171.0 | `codex app-server`, newline-delimited JSON-RPC: `initialize`, `initialized`, then `account/rateLimits/read` | `rateLimits.primary` and `secondary`: `usedPercent`, `windowDurationMins`, `resetsAt`. `ordinaryUsageAllowed`. `accountId` is not kept |
-| Claude Code | 2.1.330 | `claude -p FIXED_PROMPT --tools "" --setting-sources "" --no-session-persistence --strict-mcp-config --mcp-config '{"mcpServers":{}}' --output-format stream-json --verbose` | The last `rate_limit_event`: `rate_limit_info.status` and each `unifiedWindows` entry's `utilization` and `resetsAt`. A `result` with `api_error_status` 429 is a refusal |
+| Claude Code | 2.1.332 | `claude --setting-sources "" --strict-mcp-config --mcp-config '{"mcpServers":{}}'` in a pseudo-terminal in `$XDG_STATE_HOME/firstchair/claude-usage-probe` (one empty folder; its trust prompt is accepted once), then `/usage` | `Current session … N% used Resets 8:50pm (ZONE)` and `Current week (all models) … N% used Resets Dec 5, 7pm (ZONE)`. Per-model weekly windows are left out. Anything else fails closed |
+| Claude Code (no pseudo-terminal) | 2.1.330 | `claude -p FIXED_PROMPT --tools "" --setting-sources "" --no-session-persistence --strict-mcp-config --mcp-config '{"mcpServers":{}}' --output-format stream-json --verbose` | The last `rate_limit_event`: `rate_limit_info.status` and each `unifiedWindows` entry's `utilization` and `resetsAt`. A `result` with `api_error_status` 429 is a refusal |
 | Grok Build | 1.0.77 | `grok --no-auto-update --no-alt-screen --minimal --disable-web-search --no-subagents` in a pseudo-terminal (`src/firstchair/tty_probe.py`) in an empty temporary folder, then `/usage` typed into the session | `Weekly limit: N%` and `Next reset: Month D, HH:MM` (local time), or the full panel's `Weekly limit (PLAN)` / `N%` / `Resets:`. Also 5-hour, daily, hourly and monthly windows. Anything else fails closed |
 
 The Codex shape matches the schema from `codex app-server generate-json-schema`,
@@ -66,8 +67,14 @@ which marks the app server experimental. The Claude event was observed on
 one signed-in account on 2026-11-21 and is not in Claude Code's `--help`.
 Both readers were run on the development host against the default
 sign-ins. Rotation across several real accounts of one provider has not
-been run. The Claude reading sends a prompt, so it uses a little of the
-account and is refreshed at most every 15 minutes.
+been run. On POSIX, Claude Code's usage comes from its own `/usage` screen,
+read the same way as Grok's below: no prompt is sent, and the reading is kept
+15 minutes because a read starts a whole session (about three seconds). The
+probe runs with no settings sources, so the user's hooks, plugins and MCP
+servers do not run, in one fixed empty private folder, so the trust prompt
+appears once. It creates no transcript, because no message is sent. Checked on
+Claude Code 2.1.332 (Pro) on 2026-11-30 against `/usage` typed by hand. Where
+there are no pseudo-terminals, the older reader sends one short fixed prompt.
 
 `grok usage --json` refuses to show plan usage outside an interactive
 session, even with a background leader (`grok agent leader`) running. So the

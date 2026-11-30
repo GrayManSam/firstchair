@@ -41,10 +41,11 @@ from .versions import check_version
 
 _READ_LIMIT = 1024 * 1024
 READERS = ("codex", "claude", "grok")
-# Reading these spends a little of the account, so they are refreshed less often.
-PROBE_COSTS_USAGE = ("claude",)
+# Reading these spends a little of the account, so they are refreshed less often. Claude Code
+# only on platforms without pseudo-terminals, where the prompt reader is the fallback.
+PROBE_COSTS_USAGE = () if os.name == "posix" else ("claude",)
 # Reading these is free but slow (a whole interactive session), so they are refreshed less often too.
-SLOW_READERS = ("grok",)
+SLOW_READERS = ("grok", "claude")
 _CLAUDE_WINDOW_MINUTES = {"five_hour": 300, "seven_day": 7 * 1440}
 _CLAUDE_PROBE = (
     "-p", "Reply with exactly FIRSTCHAIR_USAGE_OK. Do not use any tools.",
@@ -360,6 +361,119 @@ def read_grok_quota(executable: str, env: dict[str, str], *, timeout: float = 45
     return parse_grok_usage(screen, time.time())
 
 
+# -- Claude Code: the Usage tab of its own /usage, no prompt sent ----------------------
+
+# "Current session ██ 12% used Resets 8:50pm (America/New_York)"
+# "Current week (all models) █ 2% used Resets Dec 5, 7pm (America/New_York)"
+_CLAUDE_TUI_WINDOW = re.compile(
+    r"Current\s+(?P<kind>session|week\s*\((?P<scope>[^)]{1,40})\))"
+    r"(?P<between>.{0,200}?)(?P<pct>\d{1,3})%\s*used"
+    r"(?:\s*Resets?\s*(?P<reset>[A-Za-z]{3,9}\s+\d{1,2},\s*\d{1,2}(?::\d{2})?\s*[ap]m|\d{1,2}(?::\d{2})?\s*[ap]m)"
+    r"\s*\((?P<zone>[A-Za-z_]+(?:/[A-Za-z_+-]+)*)\))?",
+    re.DOTALL | re.IGNORECASE,
+)
+CLAUDE_PROBE_FOLDER = "claude-usage-probe"  # Under $XDG_STATE_HOME/firstchair: one trusted, empty folder.
+_CLAUDE_TUI_ARGS = ("--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}')
+
+
+def _claude_reset(text: str, zone: str | None, now: float) -> int | None:
+    """``8:50pm`` (the next such time) or ``Dec 5, 7pm`` (the next such date), in ``zone``."""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    try:
+        tz = ZoneInfo(zone) if zone else None
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+    current = datetime.fromtimestamp(now, tz)
+    cleaned = re.sub(r"\s+", " ", text.strip()).lower().replace(" am", "am").replace(" pm", "pm")
+    clock = cleaned.rsplit(" ", 1)[-1] if "," in cleaned else cleaned
+    try:
+        moment = datetime.strptime(clock, "%I:%M%p" if ":" in clock else "%I%p")
+    except ValueError:
+        return None
+    if "," in cleaned:
+        day_text = cleaned.split(",", 1)[0]
+        for year in (current.year, current.year + 1):
+            try:
+                day = datetime.strptime(f"{year} {day_text}", "%Y %b %d")
+            except ValueError:
+                continue
+            candidate = day.replace(hour=moment.hour, minute=moment.minute, tzinfo=tz)
+            if candidate >= current - timedelta(days=2):
+                return int(candidate.timestamp())
+        return None
+    candidate = current.replace(hour=moment.hour, minute=moment.minute, second=0, microsecond=0)
+    if candidate < current - timedelta(minutes=1):
+        candidate += timedelta(days=1)
+    return int(candidate.timestamp())
+
+
+def parse_claude_usage(screen: str, now: float) -> Quota:
+    """Read the session and all-models weekly windows from Claude Code's /usage.
+
+    Per-model weekly windows ("Current week (Opus)") are left out, as the
+    stream-json reader leaves them out: one model's limit does not stop the account.
+    """
+    windows: dict[int, Window] = {}
+    for match in _CLAUDE_TUI_WINDOW.finditer(screen):
+        if "current" in match.group("between").lower():
+            continue  # The percentage belongs to a later window.
+        scope = (match.group("scope") or "").strip().lower()
+        if match.group("kind").lower() != "session" and scope != "all models":
+            continue
+        pct = int(match.group("pct"))
+        if pct > 100:
+            raise ValueError("invalid quota")
+        minutes = 300 if match.group("kind").lower() == "session" else 7 * 1440
+        reset = _claude_reset(match.group("reset"), match.group("zone"), now) if match.group("reset") else None
+        windows[minutes] = Window(pct, minutes, reset)  # A redraw replaces an earlier frame.
+    if not windows:
+        raise ValueError("invalid quota")
+    return Quota(tuple(windows[m] for m in sorted(windows)), None, now)
+
+
+def claude_probe_folder() -> str:
+    """The one empty, private folder the Claude probe runs in, so it is trusted once."""
+    from .accounts import private_directory, profile_root
+
+    folder = profile_root().parent / CLAUDE_PROBE_FOLDER
+    private_directory(folder.parent, create=True)
+    private_directory(folder, create=True)
+    if any(folder.iterdir()):
+        raise ValueError("the Claude usage probe folder must stay empty")
+    return str(folder)
+
+
+def read_claude_tui_quota(executable: str, env: dict[str, str], *, timeout: float = 45.0) -> Quota:
+    """Open Claude Code's session in a pseudo-terminal, ask /usage, and close it. No prompt is sent.
+
+    Settings, hooks, plugins and MCP servers are switched off for the probe
+    (``--setting-sources ""``, an empty strict MCP config). It runs in one fixed
+    empty folder, and accepts the trust prompt for that folder the first time.
+    """
+    from .tty_probe import ProbeError, ask
+
+    def answered(text: str) -> bool:
+        try:
+            return len(parse_claude_usage(text, time.time()).windows) >= 2
+        except ValueError:
+            return False
+
+    try:
+        screen = ask(
+            (executable, *_CLAUDE_TUI_ARGS), env, "/usage",
+            ready=lambda text: "Claude Code v" in text and "/effort" in text,
+            answered=answered,
+            timeout=timeout,
+            cwd=claude_probe_folder(),
+            respond=(("trust this folder", (b"\x1b[B", b"\r")),),
+        )
+    except ProbeError:
+        raise ValueError("invalid quota") from None
+    return parse_claude_usage(screen, time.time())
+
+
 def read_quota(provider: str, profile: str | None, *, timeout: float = 15.0) -> Quota | None:
     """The account's real usage, or None when this provider cannot be asked."""
     from . import cswap
@@ -376,6 +490,9 @@ def read_quota(provider: str, profile: str | None, *, timeout: float = 15.0) -> 
         executable = find_executable(provider, env)
         check_version(provider, provider_version(provider, env, executable))
         if provider == "claude":
+            if os.name == "posix":
+                # Claude Code's own /usage: no prompt, no usage spent.
+                return read_claude_tui_quota(executable, env, timeout=max(timeout, 45.0))
             return read_claude_quota(executable, env, timeout=max(timeout, 60.0))
         if provider == "grok":
             if os.name != "posix":
