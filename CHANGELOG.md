@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A score's follow-up part can no longer be steered by the earlier part's
+  reply closing the `<earlier-reply>` quote early: any such tag inside the
+  quoted reply loses its angle bracket, and bidirectional-control characters
+  are removed (`conductor.quote_untrusted`).
+
 - Claude Code's real usage is read from its own `/usage` screen, so reading
   it no longer sends a prompt or spends usage, and it works for one plain
   login with no claude-swap. The probe runs Claude Code with no settings
