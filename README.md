@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/banner.png" alt="Firstchair: a pixel-art ensemble of music-note characters on a staff, with the conductor in a top hat raising a baton in the first chair" width="760">
+</p>
+
 # Firstchair
 
 **One conductor for Codex, Claude Code and Grok Build.**

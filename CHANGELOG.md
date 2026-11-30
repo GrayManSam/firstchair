@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The README opens with a pixel-art banner. `docs/assets/make_banner.py`
+  draws it with Pillow.
+
 - The roadmap opens with where Firstchair stands: what shipped since the
   alpha and what the beta still needs. Host-specific account details are
   gone from it. The README links there and notes the Grok usage cache and
