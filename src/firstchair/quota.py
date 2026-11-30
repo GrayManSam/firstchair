@@ -332,14 +332,14 @@ def _forget_grok_session(env: dict[str, str], folder: str) -> None:
 
     home = Path(env.get("GROK_HOME") or Path(env.get("HOME", str(Path.home()))) / ".grok")
     sessions = home / "sessions"
-    target = sessions / quote(folder, safe="")
-    if (
-        Path(folder).name.startswith("firstchair-tty-")
-        and target.parent == sessions
-        and target.is_dir()
-        and not target.is_symlink()
-    ):
-        shutil.rmtree(target, ignore_errors=True)
+    if not Path(folder).name.startswith("firstchair-tty-"):
+        return
+    # Grok files the session under the folder's real path: on macOS the temporary
+    # /var/folders/... is /private/var/folders/..., so try both spellings.
+    for spelling in {folder, os.path.realpath(folder)}:
+        target = sessions / quote(spelling, safe="")
+        if target.parent == sessions and target.is_dir() and not target.is_symlink():
+            shutil.rmtree(target, ignore_errors=True)
 
 
 def read_grok_quota(executable: str, env: dict[str, str], *, timeout: float = 45.0) -> Quota:

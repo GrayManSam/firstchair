@@ -114,6 +114,29 @@ class ReadGrokQuotaTest(unittest.TestCase):
         self.assertEqual(datetime.fromtimestamp(window.resets_at).strftime("%m-%d %H:%M"), "12-03 09:15")
         self.assertEqual(sorted(p.name for p in (self.home / "sessions").iterdir()), ["someone-elses-session"])
 
+    def test_cleanup_finds_the_session_under_the_folders_real_path(self):
+        # macOS: /var/folders/... is a symlink into /private/var/folders/...
+        real = self.base / "private-tmp" / "firstchair-tty-abc"
+        real.mkdir(parents=True)
+        link = self.base / "tmp-link"
+        link.symlink_to(self.base / "private-tmp")
+        from urllib.parse import quote
+
+        filed = self.home / "sessions" / quote(str(real), safe="")
+        filed.mkdir()
+        quota._forget_grok_session(self.env, str(link / "firstchair-tty-abc"))
+        self.assertFalse(filed.exists())
+        self.assertTrue((self.home / "sessions" / "someone-elses-session").exists())
+
+    def test_cleanup_ignores_folders_that_are_not_the_readers(self):
+        from urllib.parse import quote
+
+        other = self.base / "my-project"
+        filed = self.home / "sessions" / quote(str(other), safe="")
+        filed.mkdir()
+        quota._forget_grok_session(self.env, str(other))
+        self.assertTrue(filed.exists())
+
     def test_a_cli_that_never_answers_fails_closed_within_the_timeout(self):
         silent = self.base / "grok"
         silent.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(60)\n", encoding="utf-8")
