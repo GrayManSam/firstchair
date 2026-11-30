@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The roadmap opens with where Firstchair stands: what shipped since the
+  alpha and what the beta still needs. Host-specific account details are
+  gone from it. The README links there and notes the Grok usage cache and
+  the quoted-reply guard.
+
 - A score's follow-up part can no longer be steered by the earlier part's
   reply closing the `<earlier-reply>` quote early: any such tag inside the
   quoted reply loses its angle bracket, and bidirectional-control characters
