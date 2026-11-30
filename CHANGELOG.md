@@ -7,6 +7,22 @@
   quoted reply loses its angle bracket, and bidirectional-control characters
   are removed (`conductor.quote_untrusted`).
 
+- Claude Code's real usage is read from its own `/usage` screen, so reading
+  it no longer sends a prompt or spends usage, and it works for one plain
+  login with no claude-swap. The probe runs Claude Code with no settings
+  sources (your hooks, plugins and MCP servers stay off) in one empty folder
+  under `$XDG_STATE_HOME/firstchair/`, accepting its trust prompt once. The
+  console's "Refresh usage" and `auth usage --refresh` now include Claude.
+
+- Grok Build now reports real usage. `grok usage --json` refuses plan
+  usage outside an interactive session, so the reader opens Grok's own
+  session in a private pseudo-terminal, types `/usage`, and reads the
+  weekly (or other) limit and its reset time. No prompt is sent. Rotation,
+  `firstchair auth usage --refresh` and the console's "Refresh usage" use
+  it, and readings are kept 15 minutes because each one takes a few
+  seconds. The reader removes the empty session Grok files for it.
+  `src/firstchair/tty_probe.py` holds the terminal driver for readers like it.
+
 - `fchair`, or `firstchair` with no command in a terminal, opens a live
   console (install the `tui` extra, `firstchair[tui]`). It watches one
   project, or every project with Firstchair state below the folder it opens

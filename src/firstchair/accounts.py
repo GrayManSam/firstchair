@@ -149,7 +149,7 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     usage.add_argument("--window", type=float, default=5 * 3600.0, help="Seconds to look back (default 18000)")
     usage.add_argument(
         "--refresh", action="store_true",
-        help="Ask each provider for real usage now. Claude Code is asked with one short prompt per account",
+        help="Ask each provider for real usage now, from its own usage screen or command. No prompt is sent",
     )
     clear = commands.add_parser("clear-cooldown", help="Let accounts in a cooldown be used again")
     clear.add_argument("account", nargs="*", help="PROVIDER or PROVIDER:PROFILE (default: all)")
