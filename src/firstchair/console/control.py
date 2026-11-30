@@ -315,7 +315,7 @@ def clear_cooldown(key: str) -> list[str]:
 
 
 def refresh_free_usage() -> list[str]:
-    """Ask for real usage where asking sends no prompt: Codex, Grok, and cswap slots.
+    """Ask for real usage where asking sends no prompt: on POSIX, every reader.
 
     Plain Claude Code sign-ins are skipped: their only reader sends a prompt
     and spends a little usage (``firstchair auth usage --refresh`` does that).
@@ -325,7 +325,7 @@ def refresh_free_usage() -> list[str]:
     from ..quota import PROBE_COSTS_USAGE, read_quota
 
     targets: list[tuple[str, str | None]] = [(p["provider"], p["profile"]) for p in list_profiles()]
-    for provider in ("codex", "grok"):
+    for provider in ("codex", "grok", "claude"):
         if shutil.which(provider):
             targets.append((provider, None))
     readings = {}

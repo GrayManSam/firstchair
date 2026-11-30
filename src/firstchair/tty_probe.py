@@ -77,14 +77,20 @@ def ask(
     timeout: float = 45.0,
     quiet: float = 1.5,
     after: Callable[[str], None] | None = None,
+    cwd: str | None = None,
+    respond: Sequence[tuple[str, Sequence[bytes]]] = (),
 ) -> str:
     """Run ``argv`` in a pseudo-terminal, type ``command``, and return the screen text after it.
 
     ``ready(screen)`` says the session takes input; it must also have been
     quiet for ``quiet`` seconds, since a starting session redraws often.
     ``answered(screen_after_command)`` says the answer has been drawn.
-    ``after(folder)`` runs once the CLI has stopped, with the temporary folder
-    it ran in, so the caller can remove what the CLI filed under that folder.
+    ``after(folder)`` runs once the CLI has stopped, with the folder it ran in,
+    so the caller can remove what the CLI filed under that folder.
+    ``cwd`` runs the CLI in that folder instead of a fresh temporary one.
+    ``respond`` lists (text, keystrokes): when ``text`` appears on screen before
+    the session is ready, the keystrokes are typed once, a moment apart (for
+    example to accept a trust prompt for the probe's own folder).
     """
     import fcntl
     import pty
@@ -94,7 +100,8 @@ def ask(
     child_env = {**env, "TERM": "xterm-256color", "COLUMNS": str(COLUMNS), "LINES": str(ROWS)}
     deadline = time.monotonic() + timeout
     output = b""
-    with tempfile.TemporaryDirectory(prefix="firstchair-tty-") as scratch:
+    with tempfile.TemporaryDirectory(prefix="firstchair-tty-") as temporary:
+        scratch = cwd or temporary
         pid, fd = pty.fork()
         if pid == 0:  # The child: the CLI alone in an empty folder.
             try:
@@ -128,7 +135,20 @@ def ask(
                         return True
                 return False
 
-            started = pump(lambda: time.monotonic() - last >= quiet and ready(screen_text(output)))
+            answered_prompts: set[int] = set()
+
+            def startup_done() -> bool:
+                screen = screen_text(output)
+                for index, (text, keys) in enumerate(respond):
+                    if index not in answered_prompts and text in screen:
+                        answered_prompts.add(index)
+                        for key in keys:
+                            os.write(fd, key)
+                            time.sleep(0.4)
+                        return False
+                return time.monotonic() - last >= quiet and ready(screen)
+
+            started = pump(startup_done)
             if not started:
                 raise ProbeError("the session never took input")
             mark = len(output)

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Claude Code's real usage is read from its own `/usage` screen, so reading
+  it no longer sends a prompt or spends usage, and it works for one plain
+  login with no claude-swap. The probe runs Claude Code with no settings
+  sources (your hooks, plugins and MCP servers stay off) in one empty folder
+  under `$XDG_STATE_HOME/firstchair/`, accepting its trust prompt once. The
+  console's "Refresh usage" and `auth usage --refresh` now include Claude.
+
 - Grok Build now reports real usage. `grok usage --json` refuses plan
   usage outside an interactive session, so the reader opens Grok's own
   session in a private pseudo-terminal, types `/usage`, and reads the
