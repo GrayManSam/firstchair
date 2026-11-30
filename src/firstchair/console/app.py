@@ -490,11 +490,16 @@ class FirstchairConsole(App):
             return
         self._busy.add(name)
 
+        def release() -> None:
+            # A plain function, not ``self._busy.discard``: Textual inspects the callback's
+            # signature, and Python before 3.14 cannot inspect a builtin method.
+            self._busy.discard(name)
+
         def blocking() -> None:
             try:
                 value = read()
             finally:
-                self.call_from_thread(self._busy.discard, name)
+                self.call_from_thread(release)
             self.call_from_thread(apply, value)
 
         self.run_worker(blocking, thread=True, group=name, exit_on_error=False, name=name)
