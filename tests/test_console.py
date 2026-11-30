@@ -24,6 +24,8 @@ except ImportError:
 try:
     import textual  # noqa: F401
 except ImportError:
+    if os.environ.get("FIRSTCHAIR_REQUIRE_TUI") == "1":
+        raise  # CI installs the tui extra; a missing Textual must fail, not skip.
     textual = None
 
 

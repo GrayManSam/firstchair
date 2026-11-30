@@ -17,6 +17,10 @@
   through `/proc/locks` instead of taking it. `fchair --no-mouse` (or
   `FIRSTCHAIR_CONSOLE_MOUSE=0`) leaves the mouse to tmux or another
   multiplexer.
+- The console works on Python 3.12 and 3.13: it no longer hands Textual a
+  builtin method as a thread callback, which those versions cannot inspect,
+  so the console never received data. CI now installs the `tui` extra and
+  fails, instead of skipping, when the console's screen tests cannot run.
 - `accounts.list_profiles(include_cswap=False)` leaves out claude-swap
   slots for a caller that reads `cswap list` itself.
 - The README is rewritten around the console, reviewed answers, worker
