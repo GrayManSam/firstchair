@@ -10,6 +10,7 @@ import time
 
 from rich.text import Text
 
+from ..avatars import AVATARS, Avatar, text_color
 from .engine import (
     Account, AccountsView, Job, Part, Run, Score, Seat, Snapshot, format_ago, format_duration, format_tokens,
 )
@@ -71,6 +72,11 @@ def bar(
     return text
 
 
+def provider_style(name: str, palette: Palette) -> str:
+    """A provider's name in its avatar's color, or plain foreground."""
+    return text_color(name, dark=palette.dark) or palette.foreground
+
+
 # -- header -------------------------------------------------------------------------
 
 
@@ -79,7 +85,7 @@ def seats_line(seats: tuple[Seat, ...], checked: bool, palette: Palette) -> Text
     for i, seat in enumerate(seats):
         if i:
             text.append("   ")
-        text.append(seat.provider, style=f"bold {palette.foreground}")
+        text.append(seat.provider, style=f"bold {provider_style(seat.provider, palette)}")
         if not seat.installed:
             text.append(" missing", style=palette.muted)
         elif not checked:
@@ -112,6 +118,84 @@ def summary_line(snap: Snapshot, version: str, palette: Palette) -> Text:
     return text
 
 
+# -- stage: the banner's avatars in half blocks -------------------------------------
+
+STAGE_COLUMN = 17   # cells per avatar, gap included
+
+
+def _avatar_cells(av: Avatar, height_px: int) -> list[Text]:
+    """One avatar as half-block rows: two pixels per cell, bottom-aligned, lifted if it hovers."""
+    pixels = av.pixels()
+    blank: list[str | None] = [None] * av.width
+    pixels = pixels + [blank] * av.lift
+    pixels = [blank] * (height_px - len(pixels)) + pixels
+    rows: list[Text] = []
+    for y in range(0, height_px, 2):
+        top, bottom = pixels[y], pixels[y + 1]
+        row = Text()
+        for upper, lower in zip(top, bottom, strict=True):
+            if upper and lower:
+                row.append("▀", style=f"{upper} on {lower}")
+            elif upper:
+                row.append("▀", style=upper)
+            elif lower:
+                row.append("▄", style=lower)
+            else:
+                row.append(" ")
+        rows.append(row)
+    return rows
+
+
+def _seat_status(seat: Seat, checked: bool, palette: Palette) -> Text:
+    if not seat.installed:
+        return Text("missing", style=palette.muted)
+    if not checked:
+        return Text("on PATH", style=palette.muted)
+    if seat.ready:
+        return Text(f"{seat.version} ✓", style=palette.ok)
+    return Text(f"✗ {seat.contract or 'unverified'}", style=palette.crit)
+
+
+def stage(seats: tuple[Seat, ...], checked: bool, palette: Palette) -> Text | None:
+    """The conductor and every seat that has an avatar, with each seat's state below.
+
+    ``None`` when no seat has an avatar, so the caller falls back to the seats line.
+    """
+    cast: list[tuple[Avatar, Text, Text]] = [
+        (AVATARS["firstchair"], Text("firstchair", style=f"bold {provider_style('firstchair', palette)}"),
+         Text("conductor", style=palette.muted)),
+    ]
+    for seat in seats:
+        av = AVATARS.get(seat.provider)
+        if av is None:
+            continue
+        cast.append((av, Text(av.label, style=f"bold {provider_style(seat.provider, palette)}"),
+                     _seat_status(seat, checked, palette)))
+    if len(cast) == 1:
+        return None
+    height_px = max(len(av.rows) + av.lift for av, _, _ in cast)
+    height_px += height_px % 2
+    columns = [_avatar_cells(av, height_px) for av, _, _ in cast]
+
+    def cell(text: Text) -> Text:
+        out = text.copy()
+        out.truncate(STAGE_COLUMN - 1)
+        pad = STAGE_COLUMN - out.cell_len
+        return Text(" " * (pad // 2)) + out + Text(" " * (pad - pad // 2))
+
+    lines: list[Text] = []
+    for r in range(height_px // 2):
+        line = Text()
+        for (av, _, _), col in zip(cast, columns, strict=True):
+            pad = STAGE_COLUMN - av.width
+            line.append(" " * (pad // 2)).append(col[r]).append(" " * (pad - pad // 2))
+        lines.append(line)
+    lines.append(Text("▔" * (STAGE_COLUMN * len(cast)), style=palette.track))
+    lines.append(Text().join(cell(name) for _, name, _ in cast))
+    lines.append(Text().join(cell(state) for _, _, state in cast))
+    return Text("\n").join(lines)
+
+
 # -- scores -------------------------------------------------------------------------
 
 
@@ -119,8 +203,11 @@ def part_line(part: Part, palette: Palette, *, indent: str = "    ") -> Text:
     text = Text(indent)
     text.append(status_mark(part.status, palette, pad=True))
     text.append(f"  {part.name}", style=palette.foreground)
-    seat = part.provider if part.seat in (part.provider, "auto") else f"{part.seat}→{part.provider}"
-    text.append(f"  {seat} · {part.mode}", style=palette.muted)
+    text.append("  ")
+    if part.seat not in (part.provider, "auto"):
+        text.append(f"{part.seat}→", style=palette.muted)
+    text.append(part.provider, style=provider_style(part.provider, palette))
+    text.append(f" · {part.mode}", style=palette.muted)
     if part.after:
         text.append(f" · after {part.after}", style=palette.muted)
     if part.elapsed_seconds is not None:
@@ -176,7 +263,9 @@ def job_line(job: Job, palette: Palette) -> Text:
     text = Text(no_wrap=True, overflow="ellipsis")
     text.append(status_mark(job.status, palette, pad=True))
     text.append(f"  {job.name}", style=palette.foreground)
-    text.append(f"  {job.provider} · {job.mode} · {job.project}", style=palette.muted)
+    text.append("  ")
+    text.append(job.provider, style=provider_style(job.provider, palette))
+    text.append(f" · {job.mode} · {job.project}", style=palette.muted)
     if job.elapsed_seconds is not None:
         text.append(f" · {format_duration(job.elapsed_seconds)}", style=palette.muted)
     if job.input_tokens is not None or job.output_tokens is not None:
@@ -213,9 +302,21 @@ def _account_badges(acc: Account, palette: Palette, text: Text) -> None:
         text.append(f" ({acc.last_error})", style=palette.muted)
 
 
+def _account_key(acc: Account, palette: Palette, *, bold: bool = False, width: int = 0) -> Text:
+    """``provider:profile`` with the provider in its avatar's color."""
+    provider, sep, profile = acc.key.partition(":")
+    weight = "bold " if bold else ""
+    text = Text(provider, style=weight + provider_style(provider, palette))
+    if sep:
+        text.append(sep + profile, style=weight + palette.foreground)
+    if width > text.cell_len:
+        text.append(" " * (width - text.cell_len))
+    return text
+
+
 def account_card(acc: Account, width: int, view: AccountsView, palette: Palette) -> Text:
     text = Text()
-    text.append(acc.key, style=f"bold {palette.foreground}")
+    text.append(_account_key(acc, palette, bold=True))
     _account_badges(acc, palette, text)
     if acc.reading_age_seconds is not None:
         text.append(f"  read {format_duration(acc.reading_age_seconds)} ago", style=palette.muted)
@@ -239,7 +340,8 @@ def account_card(acc: Account, width: int, view: AccountsView, palette: Palette)
 
 def account_mini(acc: Account, view: AccountsView, palette: Palette, key_width: int) -> Text:
     text = Text(no_wrap=True, overflow="ellipsis")
-    text.append(f"  {acc.key:<{key_width}}", style=palette.foreground)
+    text.append("  ")
+    text.append(_account_key(acc, palette, width=key_width))
     for i, window in enumerate(acc.windows):
         text.append(" · " if i else "  ", style=palette.track)
         text.append(f"{window.label} ", style=palette.muted)
@@ -254,8 +356,14 @@ def account_mini(acc: Account, view: AccountsView, palette: Palette, key_width: 
 # -- the dashboard's always-visible monitor -----------------------------------------------
 
 
-def monitor(snap: Snapshot, version: str, width: int, palette: Palette) -> Text:
-    blocks: list[Text] = [summary_line(snap, version, palette), seats_line(snap.seats, snap.seats_checked, palette)]
+def monitor(snap: Snapshot, version: str, width: int, palette: Palette, *, show_stage: bool = False) -> Text:
+    lineup = stage(snap.seats, snap.seats_checked, palette) if show_stage else None
+    if lineup is not None and max(line.cell_len for line in lineup.split()) > width:
+        lineup = None
+    blocks: list[Text] = [
+        summary_line(snap, version, palette),
+        lineup if lineup is not None else seats_line(snap.seats, snap.seats_checked, palette),
+    ]
 
     work = snap.work
     live = [s for s in work.scores if s.running]

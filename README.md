@@ -70,7 +70,9 @@ folder of projects and it watches every one that has Firstchair state.
 
 The top of the screen updates every two seconds and shows:
 
-- **Seats.** Each assistant's version and whether it passed the check.
+- **Seats.** The conductor and each assistant's avatar on a small stage,
+  with its version and whether it passed the check. In a terminal shorter
+  than 34 rows this folds into one line.
 - **Scores.** Running scores with a progress bar, the conductor's state
   (live, or gone and needing a resume), and the parts working now.
 - **Workers.** Delegate jobs that are running, with their time so far.

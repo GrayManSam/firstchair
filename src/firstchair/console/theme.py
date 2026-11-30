@@ -1,7 +1,8 @@
 """Console themes: a flat, low-chrome dark layout and a light companion.
 
-Neutrals and accent come from Firstchair's dark and light design tokens
-(docs/design/design-system.md). Text and state marks are chosen for at least
+The dark theme takes the README banner's stage colors: a near-black ground
+and the conductor's brass as the accent. The light theme keeps Firstchair's
+paper and brass tokens (docs/design/design-system.md). Text and state marks are chosen for at least
 4.5:1 and 3:1 contrast against the backgrounds set here (docs/design/ux-audit.md,
 "Future terminal UI").
 """
@@ -26,6 +27,7 @@ class Palette:
     warn: str
     crit: str
     track: str
+    dark: bool = True
 
     def severity(self, pct: float | None, switch: float = 90.0) -> str:
         if pct is None:
@@ -46,28 +48,29 @@ class Palette:
             warn=theme.warning or "#e6c07b",
             crit=theme.error or "#ffb4a8",
             track=theme.variables.get("track", "#34382f"),
+            dark=theme.dark,
         )
 
 
 DARK = Theme(
     name="firstchair-dark",
-    primary="#8fb4ff",  # cobalt
+    primary="#f2aa3c",  # the conductor's brass
     secondary="#9a978f",
-    accent="#8fb4ff",
+    accent="#f2aa3c",
     foreground="#f4f1ea",  # chalk
-    background="#121410",  # ground
-    surface="#1c1f1a",  # panel
-    panel="#262a23",
+    background="#16171a",  # the banner's stage
+    surface="#1e1f23",
+    panel="#2a2c31",
     success="#9ddbb4",
     warning="#e6c07b",
     error="#ffb4a8",
     dark=True,
     variables={
-        "footer-key-foreground": "#8fb4ff",
-        "block-cursor-background": "#262a23",
+        "footer-key-foreground": "#f2aa3c",
+        "block-cursor-background": "#2a2c31",
         "block-cursor-foreground": "#f4f1ea",
         "block-cursor-text-style": "none",
-        "track": "#34382f",  # line
+        "track": "#3a3e44",  # the banner's floor shadow
     },
 )
 

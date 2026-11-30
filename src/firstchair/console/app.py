@@ -26,6 +26,10 @@ from .modals import CSS as MODAL_CSS
 from .modals import ConfirmModal, ScoreForm, ScoreRequest, TextModal, WorkerForm, WorkerRequest
 from .theme import DARK, LIGHT, Palette
 
+# Below this many rows the dashboard keeps the one-line seats summary
+# instead of the avatar stage, so the menu still fits.
+STAGE_MIN_HEIGHT = 34
+
 CSS = MODAL_CSS + """
 Screen { background: $background; }
 
@@ -148,7 +152,10 @@ class Monitor(Static):
 
     def render(self) -> Text:
         app: FirstchairConsole = self.app  # type: ignore[assignment]
-        return render.monitor(app.snap, __version__, (self.size.width or 80) - 2, app.palette)
+        return render.monitor(
+            app.snap, __version__, (self.size.width or 80) - 2, app.palette,
+            show_stage=app.size.height >= STAGE_MIN_HEIGHT,
+        )
 
 
 class DashboardScreen(Screen):

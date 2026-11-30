@@ -3,15 +3,22 @@
 Run from the repository root: python3 docs/assets/make_banner.py [OUT.png]
 Needs Pillow. Writes docs/assets/banner.png by default.
 
-Each avatar is an original character that nods to its maker's colors and
-motifs (Claude's terracotta starburst, Codex's terminal, Grok's slash,
-Copilot's pilot goggles, Antigravity floating in Google colors). None of
-them reproduces a logo. Firstchair's own conductor stands on the podium.
+The avatars come from src/firstchair/avatars.py, which the console's stage
+also draws, so the two match. Firstchair's own conductor stands on the podium.
 """
 
 import sys
+from pathlib import Path
 
 from PIL import Image, ImageDraw
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+from firstchair.avatars import AVATARS
+from firstchair.avatars import BLUE as _BLUE
+from firstchair.avatars import BRASS as _BRASS
+from firstchair.avatars import FRAME as _FRAME
+from firstchair.avatars import PURPLE as _PURPLE
+from firstchair.avatars import TERRA as _TERRA
 
 W, H, S = 212, 42, 6
 OUT = sys.argv[1] if len(sys.argv) > 1 else "docs/assets/banner.png"
@@ -72,152 +79,33 @@ def sparkle(x, y, c, r=2):
 # ---- the floor, with a break for the podium
 rect(6, FLOOR, 136, 1, FLOOR_C)
 
-# ---- Claude: terracotta critter with a starburst
-TERRA = rgb("D97757")
-CLAUDE = [
-    "......S.......",
-    "....S.S.S.....",
-    ".....SSS......",
-    "....S.S.S.....",
-    "......S.......",
-    "......B.......",
-    "..BBBBBBBBBB..",
-    ".BBLLBBBBBBBB.",
-    ".BBBeBBBBeBBB.",
-    "BBBBeBBBBeBBBB",
-    "BBBBBBBBBBBBBB",
-    ".BBBBBBBBBBBB.",
-    ".BBBBBBBBBBBB.",
-    ".DDDDDDDDDDDD.",
-    ".D.D......D.D.",
-    ".D.D......D.D.",
-]
-sprite(10, FLOOR - 1, CLAUDE, {
-    "B": TERRA, "D": shade(TERRA, 0.68), "L": shade(TERRA, 1.2), "e": EYE, "S": rgb("F0A07F"),
-})
+def hexc(h):
+    return rgb(h)
 
-# ---- Codex: a little robot whose face is a terminal
-FRAME = rgb("E6E7EA")
-CODEX = [
-    "......A.......",
-    "......A.......",
-    "..WWWWWWWWWW..",
-    ".WWWWWWWWWWWW.",
-    ".WSSSSSSSSSSW.",
-    ".WSgSSSSSSSSW.",
-    ".WSSgSSSSSSSW.",
-    ".WSgSSgggSSSW.",
-    ".WSSSSSSSSSSW.",
-    ".WWWWWWWWWWWW.",
-    "..DWWWWWWWWD..",
-    "....DDDDDD....",
-    "..WWWWWWWWWW..",
-    ".WWWWWWWWWWWW.",
-    ".DDDDDDDDDDDD.",
-    "..DD......DD..",
-    "..DD......DD..",
-]
-sprite(30, FLOOR - 1, CODEX, {
-    "W": FRAME, "D": shade(FRAME, 0.62), "S": rgb("121418"), "g": rgb("7DF0C2"), "A": rgb("9A9CA3"),
-})
 
-# ---- Grok: near-black, with a white slash for a sash
-GROK_C = rgb("2E3036")
-GROK = [
-    "...RRRRRRRR..W",
-    "..RKKKKKKKKRW.",
-    ".RKKKKKKKKKKR.",
-    ".RKKKKKKKKKKR.",
-    ".RKKwKKKKwKKR.",
-    "RKKKwKKKKwKKKR",
-    "RKKKKKKKKKKWWR",
-    "RKKKKKKKKKWWKR",
-    ".RKKKKKKKWWKR.",
-    ".RKKKKKKWWKKR.",
-    ".RKKKKKWWKKKR.",
-    ".RRRRRWWRRRRR.",
-    "..RR.W....RR..",
-    "..RRW.....RR..",
-]
-sprite(84, FLOOR - 1, GROK, {
-    "K": GROK_C, "R": rgb("50535C"), "w": CHALK, "W": CHALK,
-})
+def draw(name, x, bottom):
+    av = AVATARS[name]
+    pal = {k: hexc(v) for k, v in av.palette.items()}
+    return sprite(x, bottom, list(av.rows), pal)
 
-# ---- Copilot: GitHub purple, pilot cap and goggles
-PURPLE = rgb("8B5CF6")
-COPILOT = [
-    "...CCCCCCCC...",
-    "..CCCCCCCCCC..",
-    ".CCCCCCCCCCCC.",
-    ".BBBBBBBBBBBB.",
-    "BFFFFBBBBFFFFB",
-    "BFggFBBBBFggFB",
-    "BFgeFFFFFFgeFB",
-    "BFFFFBBBBFFFFB",
-    "BBBBBBBBBBBBBB",
-    ".BBBBBBBBBBBB.",
-    ".BBBBBBBBBBBBss",
-    ".DDDDDDDDDDDs.s",
-    "..DD......DD..s",
-    "..DD......DD...",
-]
-sprite(104, FLOOR - 1, COPILOT, {
-    "B": PURPLE, "D": shade(PURPLE, 0.62), "C": rgb("6B4A2E"), "F": rgb("D9DEE7"),
-    "g": rgb("9FD3FF"), "e": EYE, "s": CHALK,
-})
 
-# ---- Antigravity: Google blue, hovering, a four-color sparkle on top
-BLUE = rgb("4285F4")
-AGY = [
-    "......r.......",
-    "......r.......",
-    "....bb.yy.....",
-    "......g.......",
-    "......g.......",
-    "...BBBBBBBB...",
-    "..BBLLBBBBBB..",
-    ".BBBBBBBBBBBB.",
-    ".BBBeBBBBeBBB.",
-    ".BBBeBBBBeBBB.",
-    ".BBBBBBBBBBBB.",
-    "..BBBBBBBBBB..",
-    "...DDDDDDDD...",
-]
-sprite(124, FLOOR - 7, AGY, {
-    "B": BLUE, "D": shade(BLUE, 0.62), "L": shade(BLUE, 1.3), "e": EYE,
-    "r": rgb("EA4335"), "y": rgb("FBBC05"), "g": rgb("34A853"), "b": rgb("4285F4"),
-})
+TERRA, FRAME, PURPLE, BLUE, BRASS = (rgb(h) for h in (_TERRA, _FRAME, _PURPLE, _BLUE, _BRASS))
+
+draw("claude", 10, FLOOR - 1)
+draw("codex", 30, FLOOR - 1)
+draw("grok", 84, FLOOR - 1)
+draw("copilot", 104, FLOOR - 1)
+draw("agy", 124, FLOOR - 1 - AVATARS["agy"].lift)
 # hover lines and a shadow on the floor
 for dx, dy in ((3, 0), (6, 2), (9, 0), (12, 2)):
     rect(124 + dx, FLOOR - 5 + dy, 1, 1, shade(BLUE, 0.45))
 rect(126, FLOOR - 1, 10, 1, shade(BG, 0.55))
 
 # ---- Firstchair's conductor on the podium
-BRASS = rgb("F2AA3C")
-CONDUCTOR = [
-    "....kkkkkk....",
-    "....kkkkkk....",
-    "....kkkkkk....",
-    "....rrrrrr....",
-    "...kkkkkkkk...",
-    "..BBBBBBBBBB..",
-    ".BBLLBBBBBBBB.",
-    ".BBBeBBBBeBBB.",
-    ".BBBeBBBBeBBB.",
-    "BBBBBBBBBBBBBB",
-    "kkkkkwrrwkkkkk",
-    ".kkkkwwwwkkkk.",
-    ".kkkkkwwkkkkk.",
-    ".kkkkkkkkkkkk.",
-    "..kk......kk..",
-    "..kk......kk..",
-]
 CX = 57
 PODIUM_TOP = FLOOR - 3
-sprite(CX, PODIUM_TOP - 1, CONDUCTOR, {
-    "B": BRASS, "D": shade(BRASS, 0.66), "L": shade(BRASS, 1.25), "e": EYE,
-    "k": INK, "r": rgb("B2342C"), "w": CHALK,
-})
+CONDUCTOR = AVATARS["firstchair"].rows
+draw("firstchair", CX, PODIUM_TOP - 1)
 cy = PODIUM_TOP - len(CONDUCTOR)          # top row of the conductor
 # raised arm and baton
 for k in range(1, 3):

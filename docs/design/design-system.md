@@ -1,12 +1,47 @@
 # Design system
 
-Three systems, one provisional name (Benchdog), none of them installed
-as the product theme. The CLI has no theme today. These tokens are for
-the concept prototype and for a later site if the name is approved.
+## Current: the Firstchair stage
 
-The UX audit stands: do not build a TUI or a dashboard as the next
-slice. This system styles a static explanation page and the words the
-CLI already prints.
+Decided 2026-11-30. The README banner and the `fchair` console share one
+look: a dark stage, pixel avatars for the conductor and each agent seat,
+and the conductor's brass as the accent. Sprites live in
+`src/firstchair/avatars.py`. `docs/assets/make_banner.py` draws the banner
+from them, and the console's dashboard draws the same sprites in half-block
+characters when the terminal has at least 34 rows.
+
+| Token | Value | Use |
+| --- | --- | --- |
+| stage | #16171A | Banner panel and the console's dark background |
+| surface | #1E1F23 | Console surfaces |
+| panel | #2A2C31 | Console panels and the cursor row |
+| chalk | #F4F1EA | Text and the wordmark |
+| brass | #F2AA3C | Accent, the conductor, the "first" underline |
+| floor | #3A3E44 | Bar tracks and the stage floor in the console |
+
+| Avatar | Nods to | Name color, dark / light |
+| --- | --- | --- |
+| Conductor in a top hat and tux, with a baton | Firstchair | #F2AA3C / #7F5014 |
+| Terracotta critter with a starburst | Claude Code | #E8906F / #A2492B |
+| Robot with a `>_` terminal face | Codex CLI | #7DF0C2 / #127A55 |
+| Near-black body with a white slash | Grok Build | #C9CCD3 / #2E3036 |
+| Purple, pilot cap and goggles | GitHub Copilot CLI | #A98BFA / #6D3FD9 |
+| Google blue, hovering, four-color sparkle | Antigravity CLI | #6FA3F7 / #1F5FC9 |
+
+Rules for the stage:
+
+- Each avatar is an original character. It may borrow a maker's colors and
+  a motif, never a logo, wordmark or official mascot.
+- A provider's name is printed in its avatar's color, and its state is
+  still a word next to it. Nothing depends on color alone.
+- The light console theme keeps paper and brass below; only the name
+  colors switch to their light variants.
+- A new seat gets an avatar in `avatars.py` and a row in this table.
+
+## Earlier directions
+
+The three systems below were drafted for the provisional name Benchdog
+and are kept for the record. The light console theme still uses
+Direction A's paper and brass.
 
 ## Shared rules
 
