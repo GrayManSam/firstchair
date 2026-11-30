@@ -301,6 +301,12 @@ class CswapSlotsTest(unittest.TestCase):
 class ControlTest(unittest.TestCase):
     def setUp(self):
         self.state = _private_state(self)
+        # Every provider is "installed": these tests never start one.
+        from firstchair import delegation
+
+        which = mock.patch.object(delegation.shutil, "which", side_effect=lambda name, *a, **k: f"/fake/{name}")
+        which.start()
+        self.addCleanup(which.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name)
