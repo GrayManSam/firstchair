@@ -81,7 +81,7 @@ The menu below opens full views and the things the console can do:
 | Cancel a score | Stops the running parts after you confirm. Finished parts keep their results |
 | Resume a score | Continues a score whose conductor died, without re-running completed parts |
 | Clear a cooldown | Lets a resting account be used again |
-| Refresh usage | Reads real usage again where that sends no prompt (Codex and claude-swap) |
+| Refresh usage | Reads real usage again where that sends no prompt (Codex, Grok and claude-swap) |
 | Check providers | Runs `doctor` again |
 
 Work the console starts runs as a normal `firstchair` process in the
@@ -209,7 +209,7 @@ point (`--account-switch-percent`, default 90), before the provider refuses.
 | Codex CLI | 5-hour and weekly windows | `codex app-server`. No prompt is sent |
 | Claude Code | 5-hour and 7-day windows | One short fixed prompt, then the reading is kept for 15 minutes |
 | Claude Code via claude-swap | 5-hour and 7-day windows | `cswap list --json`. No prompt is sent |
-| Grok Build | Not available | Firstchair counts its own calls and reacts to refusals |
+| Grok Build | Weekly (and any other) limit with its reset time | Grok's own `/usage`, read from a private terminal session. No prompt is sent |
 
 `firstchair auth usage` shows where every account stands, and
 `firstchair auth clear-cooldown` ends a rest early. The console shows the

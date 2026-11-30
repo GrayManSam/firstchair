@@ -52,6 +52,8 @@ Increment the prerelease counter for each new build in a stage. Patch releases f
 | Developer experience | Task and usage views, collaboration presets, exportable reports, provider plugin API and optional MCP control interface | Contract tests pass and operators can inspect the permissions and data exposed |
 | Hardening | Wider packaging, migration tooling, performance profiling and security review | Clean installs and upgrades on each advertised platform with repeatable verification |
 | 1.0 readiness | Version stable public interfaces and publish compatibility and deprecation policy | Upgrade fixtures and compatibility tests cover every supported interface |
+| More seats | Gemini CLI and Google Antigravity's CLI, and GitHub Copilot CLI, as full seats: version gates, read-only adapters for `run`, delegate and conductor workers, account profiles, and real usage readers (their own usage commands, or `/usage`-style screens through `tty_probe`) so rotation and the console treat them like Codex, Claude Code and Grok | Documented non-interactive contracts with sanitized fixtures, fail-closed handling for unknown versions, and a recorded host run per CLI |
+| Claude Code usage without a prompt | Read Claude Code's own `/usage` screen through `tty_probe`, for a single plain login with no claude-swap, replacing the reader that sends a short prompt | The same probe tests as Grok's, plus a host run compared with `/usage` typed by hand |
 
 ## Development and release lifecycle
 

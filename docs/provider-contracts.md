@@ -59,7 +59,7 @@ to counted usage.
 | --- | --- | --- | --- |
 | Codex CLI | 0.171.0 | `codex app-server`, newline-delimited JSON-RPC: `initialize`, `initialized`, then `account/rateLimits/read` | `rateLimits.primary` and `secondary`: `usedPercent`, `windowDurationMins`, `resetsAt`. `ordinaryUsageAllowed`. `accountId` is not kept |
 | Claude Code | 2.1.330 | `claude -p FIXED_PROMPT --tools "" --setting-sources "" --no-session-persistence --strict-mcp-config --mcp-config '{"mcpServers":{}}' --output-format stream-json --verbose` | The last `rate_limit_event`: `rate_limit_info.status` and each `unifiedWindows` entry's `utilization` and `resetsAt`. A `result` with `api_error_status` 429 is a refusal |
-| Grok Build | 1.0.77 | None. `grok usage --json` answers that it cannot show plan usage outside an interactive session | None |
+| Grok Build | 1.0.77 | `grok --no-auto-update --no-alt-screen --minimal --disable-web-search --no-subagents` in a pseudo-terminal (`src/firstchair/tty_probe.py`) in an empty temporary folder, then `/usage` typed into the session | `Weekly limit: N%` and `Next reset: Month D, HH:MM` (local time), or the full panel's `Weekly limit (PLAN)` / `N%` / `Resets:`. Also 5-hour, daily, hourly and monthly windows. Anything else fails closed |
 
 The Codex shape matches the schema from `codex app-server generate-json-schema`,
 which marks the app server experimental. The Claude event was observed on
@@ -68,6 +68,20 @@ Both readers were run on the development host against the default
 sign-ins. Rotation across several real accounts of one provider has not
 been run. The Claude reading sends a prompt, so it uses a little of the
 account and is refreshed at most every 15 minutes.
+
+`grok usage --json` refuses to show plan usage outside an interactive
+session, even with a background leader (`grok agent leader`) running. So the
+Grok reader opens Grok's own interactive session the way a person would,
+types `/usage`, reads the answer and stops the session's process group. The
+probe answers the terminal queries Grok waits on at startup (cursor
+position, `XTVERSION`), treats the status bar (`· /help`, the context meter)
+as "ready", and turns cursor moves into spaces before parsing. No prompt is
+sent and no model runs. A reading takes about four seconds, so it is
+refreshed at most every 15 minutes like Claude's. Grok files an empty session
+for the probe's temporary folder. The reader removes that one folder,
+`$GROK_HOME/sessions/<the folder, URL-encoded>`, and nothing else. Checked
+on Grok Build 1.0.77 (SuperGrok, Linux) on 2026-11-30 against `/usage` typed
+by hand. The reader is POSIX only.
 
 ## Maintainer delegation workers
 
