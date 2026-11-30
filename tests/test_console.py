@@ -398,6 +398,23 @@ class ControlTest(unittest.TestCase):
         start.assert_not_called()
 
 
+class MouseOptionTest(unittest.TestCase):
+    @unittest.skipIf(textual is None, "the console needs the tui extra")
+    def test_no_mouse_by_flag_or_environment(self):
+        from firstchair import console
+
+        for argv, env, expected in ((["--no-mouse"], {}, False), ([], {"FIRSTCHAIR_CONSOLE_MOUSE": "0"}, False),
+                                    ([], {}, True)):
+            with mock.patch("firstchair.console.app.FirstchairConsole.run") as run, \
+                    mock.patch.object(sys.stdin, "isatty", return_value=True), \
+                    mock.patch.object(sys.stdout, "isatty", return_value=True), \
+                    mock.patch.dict(os.environ, env):
+                if not env:
+                    os.environ.pop("FIRSTCHAIR_CONSOLE_MOUSE", None)  # Restored by patch.dict.
+                self.assertEqual(console.main(argv), 0)
+            self.assertEqual(run.call_args.kwargs, {"mouse": expected})
+
+
 @unittest.skipIf(textual is None, "the console needs the tui extra")
 class ConsoleAppTest(unittest.TestCase):
     def setUp(self):

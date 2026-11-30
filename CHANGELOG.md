@@ -14,7 +14,9 @@
   or workers finish or fail, and remembers the theme. Work it starts runs as
   a detached `firstchair` process with a private log under
   `$XDG_STATE_HOME/firstchair/console/`. It checks a conductor's lock
-  through `/proc/locks` instead of taking it.
+  through `/proc/locks` instead of taking it. `fchair --no-mouse` (or
+  `FIRSTCHAIR_CONSOLE_MOUSE=0`) leaves the mouse to tmux or another
+  multiplexer.
 - `accounts.list_profiles(include_cswap=False)` leaves out claude-swap
   slots for a caller that reads `cswap list` itself.
 - The README is rewritten around the console, reviewed answers, worker

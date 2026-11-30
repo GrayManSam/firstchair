@@ -85,6 +85,9 @@ Everywhere
   ctrl+t         dark or light theme (remembered)
   q / ctrl+c     quit (from the dashboard, q; ctrl+c anywhere)
 
+  Run fchair --no-mouse (or set FIRSTCHAIR_CONSOLE_MOUSE=0) to leave the
+  mouse to tmux or another multiplexer.
+
 Dashboard
   s  scores      w  workers      a  accounts
   n  start a score               d  dispatch a worker

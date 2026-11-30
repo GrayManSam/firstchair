@@ -57,6 +57,7 @@ without it.
 fchair                 # or just: firstchair
 fchair scores          # open straight to scores, workers, accounts or runs
 fchair --repo ../api   # also watch another checkout
+fchair --no-mouse      # leave clicks to tmux or another multiplexer
 ```
 
 Run inside a project and the console watches that project. Run it in a
