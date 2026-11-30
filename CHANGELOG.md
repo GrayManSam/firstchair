@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A score's follow-up part can no longer be steered by the earlier part's
+  reply closing the `<earlier-reply>` quote early: any such tag inside the
+  quoted reply loses its angle bracket, and bidirectional-control characters
+  are removed (`conductor.quote_untrusted`).
+
 - `fchair`, or `firstchair` with no command in a terminal, opens a live
   console (install the `tui` extra, `firstchair[tui]`). It watches one
   project, or every project with Firstchair state below the folder it opens

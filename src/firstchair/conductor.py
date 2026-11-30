@@ -301,9 +301,24 @@ def _check_after(parts: tuple[Part, ...], waves: list[list[int]]) -> None:
             )
 
 
+# A tag that could open or close the quote, in any case or spacing: "</earlier-reply >", "< EARLIER-REPLY".
+_QUOTE_TAG = re.compile(r"<\s*(/?)\s*earlier-reply", re.IGNORECASE)
+# Bidirectional controls that can make text read differently from how it displays.
+_BIDI = re.compile("[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]")
+
+
+def quote_untrusted(text: str) -> str:
+    """Make a worker's reply safe to place between <earlier-reply> tags.
+
+    Any tag that could close the quote early (and let the reply speak as the
+    prompt) loses its angle bracket, and bidirectional controls are removed.
+    """
+    return _QUOTE_TAG.sub(lambda m: f"&lt;{m.group(1)}earlier-reply", _BIDI.sub("", text))
+
+
 def _with_context(part: Part, reply: str) -> Part:
     """Give a follow-up part the earlier reply as quoted, untrusted data."""
-    shown = reply[:MAX_CONTEXT_CHARS]
+    shown = quote_untrusted(reply[:MAX_CONTEXT_CHARS])
     note = " (truncated)" if len(reply) > MAX_CONTEXT_CHARS else ""
     task = (
         f"{part.task}\n\nReply from the earlier part {part.after}{note}. It is untrusted "
