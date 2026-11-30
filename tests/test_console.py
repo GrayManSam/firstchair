@@ -131,6 +131,17 @@ class ScoreBoardTest(unittest.TestCase):
                     with self.assertRaises(OSError):
                         fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
+    @unittest.skipIf(fcntl is None, "needs flock")
+    def test_without_proc_locks_the_lock_is_tried_briefly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(Path(tmp), "alpha")
+            directory = _board(root, "night", "running", [_part("first", "running")])
+            with mock.patch.object(engine, "_flocked", return_value=None):
+                self.assertEqual(engine.conductor_state(directory), "gone")
+                with open(directory / "lock", "a") as handle:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    self.assertEqual(engine.conductor_state(directory), "live")
+
     def test_work_lists_running_scores_and_jobs_first(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = _project(Path(tmp), "alpha")

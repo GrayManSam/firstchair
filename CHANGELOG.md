@@ -21,6 +21,9 @@
   builtin method as a thread callback, which those versions cannot inspect,
   so the console never received data. CI now installs the `tui` extra and
   fails, instead of skipping, when the console's screen tests cannot run.
+- On macOS, which has no `/proc/locks`, the console tells a live conductor
+  from a gone one by trying the score's lock for an instant, as
+  `conduct status` does, instead of showing every running score as unknown.
 - `accounts.list_profiles(include_cswap=False)` leaves out claude-swap
   slots for a caller that reads `cswap list` itself.
 - The README is rewritten around the console, reviewed answers, worker

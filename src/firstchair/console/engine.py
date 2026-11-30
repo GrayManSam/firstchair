@@ -273,8 +273,31 @@ def conductor_state(board_dir: Path) -> str:
         return "gone"
     held = _flocked(lock)
     if held is None:
+        # No /proc/locks (macOS): try the lock for an instant, as `conduct status` does.
+        held = _try_lock(lock)
+    if held is None:
         return "unknown"
     return "live" if held else "gone"
+
+
+def _try_lock(path: Path) -> bool | None:
+    """Is ``path`` locked? Takes and drops a non-blocking flock; None without flock."""
+    try:
+        import fcntl
+    except ImportError:
+        return None
+    try:
+        with open(path, "rb") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            except OSError:
+                return None
+            fcntl.flock(handle, fcntl.LOCK_UN)
+            return False
+    except OSError:
+        return None
 
 
 def _timestamp(value: object) -> float | None:
