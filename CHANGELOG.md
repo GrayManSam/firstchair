@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- The README opens with a pixel-art banner: an avatar for each agent seat
+  and the Firstchair conductor on the podium. `docs/assets/make_banner.py`
+  draws it with Pillow.
+- The console matches the banner. Its dashboard opens on a stage with the
+  conductor and each seat's avatar drawn in half blocks, with the seat's
+  version and check underneath (a terminal under 34 rows keeps the one-line
+  seats summary). Provider names in parts, workers and accounts take their
+  avatar's color, and the dark theme moves to the banner's stage colors
+  with brass as the accent. The avatars live in `firstchair.avatars`, which
+  both the console and `make_banner.py` read.
+
 - The roadmap opens with where Firstchair stands: what shipped since the
   alpha and what the beta still needs. Host-specific account details are
   gone from it. The README links there and notes the Grok usage cache and

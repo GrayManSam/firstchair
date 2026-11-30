@@ -9,6 +9,10 @@ domain, trademark or PyPI name has been registered. The three brand
 directions below were drafted for Benchdog and need re-skinning for the
 new name.
 
+**Visual identity, decided 2026-11-30:** the pixel-art stage. See
+"Current: the Firstchair stage" in
+[design-system.md](../design/design-system.md).
+
 ---
 
 ## Round 1 record (superseded)

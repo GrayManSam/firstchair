@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/banner.png" alt="Firstchair: pixel-art avatars for Claude Code, Codex, Grok Build, GitHub Copilot and Antigravity line up on a stage, with the Firstchair conductor in a top hat raising a baton on the podium" width="760">
+</p>
+
 # Firstchair
 
 **One conductor for Codex, Claude Code and Grok Build.**
@@ -66,7 +70,9 @@ folder of projects and it watches every one that has Firstchair state.
 
 The top of the screen updates every two seconds and shows:
 
-- **Seats.** Each assistant's version and whether it passed the check.
+- **Seats.** The conductor and each assistant's avatar on a small stage,
+  with its version and whether it passed the check. In a terminal shorter
+  than 34 rows this folds into one line.
 - **Scores.** Running scores with a progress bar, the conductor's state
   (live, or gone and needing a resume), and the parts working now.
 - **Workers.** Delegate jobs that are running, with their time so far.
