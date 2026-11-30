@@ -39,7 +39,7 @@ from . import cswap
 from .accounts import private_directory, profile_root
 from .fallback import is_transient
 from .parallel import run_bounded
-from .quota import PROBE_COSTS_USAGE, READERS, Quota, read_record
+from .quota import PROBE_COSTS_USAGE, READERS, SLOW_READERS, Quota, read_record
 from .usage import MAX_TOKEN_COUNT, Usage
 from .workflow import save
 
@@ -312,7 +312,7 @@ class Rotation:
                 continue
             limit = (
                 self.policy.costly_quota_max_age
-                if seat.provider in PROBE_COSTS_USAGE
+                if seat.provider in (*PROBE_COSTS_USAGE, *SLOW_READERS)
                 and not cswap.is_cswap_profile(seat.provider, seat.profile)
                 else self.policy.quota_max_age
             )

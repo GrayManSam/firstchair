@@ -102,7 +102,7 @@ Workers
 
 Accounts
   x  clear the highlighted account's cooldown
-  r  read usage again where that sends no prompt (Codex, cswap)
+  r  read usage again where that sends no prompt (Codex, Grok, cswap)
 
 The console reads the same records as conduct status, delegate list and
 auth usage. Work it starts runs as a normal firstchair process in the
@@ -191,7 +191,7 @@ class DashboardScreen(Screen):
             ("Dispatch a worker…", "dispatch"),
             ("Cancel a running score…", "cancel-menu"),
             ("Clear an account cooldown…", "cooldown-menu"),
-            ("Refresh usage (Codex and cswap, no prompt sent)", "refresh"),
+            ("Refresh usage (Codex, Grok and cswap, no prompt sent)", "refresh"),
             ("Check providers (doctor)", "doctor"),
             ("Theme…", "theme-menu"),
             ("Keys and help", "help"),

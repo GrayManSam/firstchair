@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Grok Build now reports real usage. `grok usage --json` refuses plan
+  usage outside an interactive session, so the reader opens Grok's own
+  session in a private pseudo-terminal, types `/usage`, and reads the
+  weekly (or other) limit and its reset time. No prompt is sent. Rotation,
+  `firstchair auth usage --refresh` and the console's "Refresh usage" use
+  it, and readings are kept 15 minutes because each one takes a few
+  seconds. The reader removes the empty session Grok files for it.
+  `src/firstchair/tty_probe.py` holds the terminal driver for readers like it.
+
 - `fchair`, or `firstchair` with no command in a terminal, opens a live
   console (install the `tui` extra, `firstchair[tui]`). It watches one
   project, or every project with Firstchair state below the folder it opens
