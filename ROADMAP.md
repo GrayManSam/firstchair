@@ -11,6 +11,45 @@ Firstchair coordinates local coding CLIs through a Python controller. The first 
 | First stable release | `v0.1.0` | `0.1.0` | Publish a documented, supported first release |
 | Compatibility commitment | `v1.0.0` | `1.0.0` | Commit to versioned CLI, configuration and adapter contracts |
 
+## Where Firstchair is now
+
+Firstchair is in alpha. The latest published build is `0.1.0a3`, and the
+work on `main` since then is listed under "Unreleased" in the
+[changelog](CHANGELOG.md). Most of the beta feature work is in; the beta
+gate still needs real-provider runs and recovery rehearsals.
+
+| Stage | Status |
+| --- | --- |
+| Foundation · `0.0.0` | Done, apart from branch protection on `main` |
+| MVP and alpha · `0.1.0a1`–`0.1.0a3` | Published |
+| Beta · `0.1.0b1` | In progress |
+| Release candidate and stable · `0.1.0rc1` → `0.1.0` | Not started |
+| Compatibility commitment · `1.0.0` | Not started |
+
+**Shipped since the alpha**
+
+- The conductor: a score of up to eight parts across Codex, Claude Code and
+  Grok Build, each in its own Git worktree, up to four at a time, with
+  cancel, resume and follow-up parts that read an earlier reply.
+- The `fchair` live console for providers, scores, workers, runs and
+  account usage, tested on Python 3.12–3.14 and macOS.
+- Real usage for every seat, read without sending a prompt: Codex through
+  `codex app-server`, Claude Code and Grok Build through their own `/usage`
+  screens, and claude-swap slots through `cswap list`.
+- Account rotation across up to 100 named sign-ins, switching before a
+  provider refuses.
+- A follow-up part's quoted earlier reply can no longer close its own quote
+  and pose as instructions.
+
+**Next, for the beta**
+
+- A real score with a limit above 1, a cancel and a resume against the
+  installed provider CLIs. Coverage so far is synthetic.
+- The Grok read worker gets the same deny rules as the live adapter.
+- A published platform, Python and provider version matrix, clean-install
+  and upgrade rehearsals, and branch protection on `main`.
+- Antigravity CLI and GitHub Copilot CLI as seats (see below).
+
 Increment the prerelease counter for each new build in a stage. Patch releases fix defects in a stable line. Minor releases add capabilities. Document breaking changes and migration paths during 0.x, then reserve breaking public interface changes for major releases from 1.0 onward.
 
 ## Foundation · 0.0.0
@@ -52,7 +91,7 @@ Increment the prerelease counter for each new build in a stage. Patch releases f
 | Developer experience | Task and usage views, collaboration presets, exportable reports, provider plugin API and optional MCP control interface | Contract tests pass and operators can inspect the permissions and data exposed |
 | Hardening | Wider packaging, migration tooling, performance profiling and security review | Clean installs and upgrades on each advertised platform with repeatable verification |
 | 1.0 readiness | Version stable public interfaces and publish compatibility and deprecation policy | Upgrade fixtures and compatibility tests cover every supported interface |
-| More seats | Antigravity CLI (`agy`) and GitHub Copilot CLI as full seats: version gates, read-only adapters for `run`, delegate and conductor workers, account profiles, and real usage readers so rotation and the console treat them like Codex, Claude Code and Grok. Gemini CLI is not a target: Google ended its sign-in for individuals in favour of Antigravity. Host facts (2026-11-30): `agy` 1.5.3 has `agy -p` for single prompts and a `/usage` screen, and needs a personal Google account (a Workspace account fails its eligibility check). Copilot CLI 1.0.108 shows plan usage on its start screen ("Plan … 1,500 / 1,500 AIC"), which `tty_probe` can read | Documented non-interactive contracts with sanitized fixtures, fail-closed handling for unknown versions, and a recorded host run per CLI |
+| More seats | Antigravity CLI (`agy`) and GitHub Copilot CLI as full seats: version gates, read-only adapters for `run`, delegate and conductor workers, account profiles, and real usage readers so rotation and the console treat them like Codex, Claude Code and Grok. Gemini CLI is not a target: Google moved individual sign-in to Antigravity. Both CLIs have a non-interactive prompt mode and an in-session usage screen that the terminal probe used for Claude Code and Grok can read | Documented non-interactive contracts with sanitized fixtures, fail-closed handling for unknown versions, and a recorded host run per CLI |
 
 ## Development and release lifecycle
 

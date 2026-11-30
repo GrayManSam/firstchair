@@ -15,6 +15,7 @@ sign-in. There's no new service and no API keys.
 ![The fchair console: providers, a running score with its parts, a worker and account usage](docs/assets/console.svg)
 
 > Alpha software (`0.1.0a3`). Commands and file formats can change before 1.0.
+> The [roadmap](ROADMAP.md#where-firstchair-is-now) shows what's done and what's next.
 
 ## Contents
 
@@ -209,7 +210,7 @@ point (`--account-switch-percent`, default 90), before the provider refuses.
 | Codex CLI | 5-hour and weekly windows | `codex app-server`. No prompt is sent |
 | Claude Code | Session (5-hour) and all-models weekly windows | Claude Code's own `/usage`, read from a private terminal session with your hooks, plugins and MCP servers switched off. No prompt is sent |
 | Claude Code via claude-swap | 5-hour and 7-day windows | `cswap list --json`. No prompt is sent |
-| Grok Build | Weekly (and any other) limit with its reset time | Grok's own `/usage`, read from a private terminal session. No prompt is sent |
+| Grok Build | Weekly (and any other) limit with its reset time | Grok's own `/usage`, read from a private terminal session. No prompt is sent. A reading is kept 15 minutes, since each takes a few seconds |
 
 `firstchair auth usage` shows where every account stands, and
 `firstchair auth clear-cooldown` ends a rest early. The console shows the
@@ -237,6 +238,9 @@ way you use more than one.
   use their own sign-in. Firstchair never opens a credential file.
 - **Clean stops.** On a timeout, a cancel or Ctrl-C, the whole process
   group is stopped and the record says so.
+- **Earlier replies stay data.** A follow-up part sees an earlier reply
+  inside a quote that the reply can't close, so text in it can't pose as
+  the conductor's instructions.
 - **Records stay local.** Secret-looking environment values are replaced
   with `[redacted]` before anything is saved. Score boards and job records
   keep status only, never the task or the reply.
