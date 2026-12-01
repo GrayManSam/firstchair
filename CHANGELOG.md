@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Trial runs stay out of the evidence. `--trial` on `delegate run`,
+  `conduct run` and `conduct resume`, or `FIRSTCHAIR_TRIAL=1`, files a
+  run's outcome with source `trial`: kept, but left out of `firstchair
+  stats` and never counted by `auto`. `firstchair delegate source NAME
+  trial` (or `--run-id`) moves a past run by appending an event, and
+  `work` moves it back. The 53 live check runs from 2026-12-01 in this
+  project's ledger were moved to trials.
 - A [support page](docs/support.md) lists platforms, Python versions and
   verified provider CLI versions, with the evidence for each and the
   features that need POSIX.

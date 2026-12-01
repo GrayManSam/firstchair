@@ -18,6 +18,7 @@ import concurrent.futures
 import contextlib
 import json
 import math
+import os
 import re
 import shutil
 import signal
@@ -1178,6 +1179,21 @@ def _plan(args: argparse.Namespace) -> int:
 
 
 def _run(args: argparse.Namespace) -> int:
+    if not getattr(args, "trial", False):
+        return _run_score(args)
+    # Every part this conductor starts reads it when it files its outcome.
+    previous = os.environ.get(outcomes.TRIAL_ENV)
+    os.environ[outcomes.TRIAL_ENV] = "1"
+    try:
+        return _run_score(args)
+    finally:
+        if previous is None:
+            os.environ.pop(outcomes.TRIAL_ENV, None)
+        else:
+            os.environ[outcomes.TRIAL_ENV] = previous
+
+
+def _run_score(args: argparse.Namespace) -> int:
     repo = repo_root(Path(args.repo or Path.cwd()))
     flag = None if args.limit is None else parse_limit(args.limit)
     score = read_score(Path(args.score))
@@ -1293,6 +1309,10 @@ def configure_parser(root: argparse.ArgumentParser) -> None:
         "--rotate-accounts", action="store_true",
         help="Pick each part's account from real usage",
     )
+    run.add_argument(
+        "--trial", action="store_true",
+        help="File every part's outcome as a trial, never counted by stats or auto",
+    )
     run.set_defaults(handler=_run, resume=False)
 
     resume = commands.add_parser(
@@ -1315,6 +1335,10 @@ def configure_parser(root: argparse.ArgumentParser) -> None:
     resume.add_argument(
         "--rotate-accounts", action="store_true",
         help="Pick each part's account from real usage",
+    )
+    resume.add_argument(
+        "--trial", action="store_true",
+        help="File every part's outcome as a trial, never counted by stats or auto",
     )
     resume.set_defaults(handler=_run, resume=True)
 

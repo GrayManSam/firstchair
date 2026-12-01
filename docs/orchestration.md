@@ -367,6 +367,26 @@ remember to:
 | Grade | `--grade`, or `"grade": true` on a part | A read worker from another provider grades a read reply and ends with `Grade: accepted`, `revised` or `rejected`. This starts a second worker. The grader's own run is recorded with source `grade` and never counts as evidence about the grader |
 | Lead | `firstchair delegate verdict NAME accepted\|revised\|rejected [--tests pass\|fail] [--findings N]` | The lead's own word |
 
+### Keep trial runs out of the evidence
+
+Runs that check Firstchair itself, such as a smoke test of a new CLI
+version, are not evidence about a provider's work. Start them with
+`--trial` (`delegate run`, `conduct run` and `conduct resume`) or with
+`FIRSTCHAIR_TRIAL=1` in the environment. Their outcomes are filed with
+source `trial`: kept in the ledger, but left out of `firstchair stats`
+(unless you pass `--source trial`) and never counted by `auto`.
+
+A run filed as work by mistake can be moved afterwards, by name or by run
+ID. This appends a `source` event; the ledger is never rewritten.
+
+```sh
+firstchair delegate source smoke-test trial
+firstchair delegate source trial --run-id RUN_ID --run-id RUN_ID
+firstchair delegate source smoke-test work     # undo
+```
+
+Only work and trial runs move. Bench and grader runs keep their source.
+
 `delegate finish NAME --discard` throws a job away unjudged: it removes the
 worktree and the branch, uncommitted edits included, and records no
 verdict. Use it for trial runs whose work was never meant to be kept, so a

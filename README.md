@@ -170,7 +170,9 @@ accepted, a deleted unmerged branch as rejected. That record steers `auto`
 later. Use `--discard` for work that was never meant to be kept, such as a
 trial run. It removes the worktree and branch and records no verdict.
 `firstchair delegate verdict NAME accepted|revised|rejected` sets the
-verdict yourself and outranks the automatic one.
+verdict yourself and outranks the automatic one. Add `--trial` to a run
+that only tests Firstchair, so it never counts as evidence, or move a past
+run with `firstchair delegate source NAME trial`.
 
 A failed worker names its cause in a `failure` field: `rate_limited`,
 `authorization_failed`, `provider_exit` or `malformed_response`. The
@@ -341,7 +343,7 @@ Report security problems through the [security policy](SECURITY.md).
 | `firstchair doctor` | Find and version-check the assistants |
 | `firstchair run` | Plan, review and answer one task |
 | `firstchair runs`, `status`, `resume`, `recover` | List, show, continue or close out saved runs |
-| `firstchair delegate run\|list\|diff\|apply\|collect\|finish\|verdict` | One worker in its own worktree |
+| `firstchair delegate run\|list\|diff\|apply\|collect\|finish\|verdict\|source` | One worker in its own worktree |
 | `firstchair conduct plan\|run\|status\|cancel\|resume` | A score of several workers, or a preset such as `build-review-fix` |
 | `firstchair stats` | How each provider, model and effort did, by kind of work |
 | `firstchair bench plan\|run` | Measure seats on fixed tasks with hidden tests (uses real quota) |

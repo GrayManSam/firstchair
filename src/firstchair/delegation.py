@@ -1639,7 +1639,9 @@ def outcome_event(
         ),
         "cached_input_tokens": usage.get("cached_input_tokens"),
         "account": summary.get("account"),
-        "source": getattr(args, "source", None) or "work",
+        "source": getattr(args, "source", None) or (
+            "trial" if getattr(args, "trial", False) or os.environ.get(outcomes.TRIAL_ENV) == "1" else "work"
+        ),
         "routing_rule": routing.get("rule") if routing else None,
     }
     if expected is not None:
@@ -1724,6 +1726,37 @@ def record_verdict(args: argparse.Namespace) -> int:
     print(json.dumps({"name": args.name, "run_id": run["run_id"], **{
         key: value for key, value in event.items() if key in {"verdict", "tests", "findings"}
     }}, indent=2))
+    return 0
+
+
+def record_source(args: argparse.Namespace) -> int:
+    """File past runs as everyday work or as trials, by name or run ID, without rewriting the ledger."""
+    repo = repo_root(Path(args.repo or Path.cwd()))
+    state = ledger_state(repo)
+    if (args.name is None) == (not args.run_id):
+        raise DelegateError("give a job name or --run-id, not both")
+    every = outcomes.runs(outcomes.read(state))
+    if args.name is not None:
+        run = outcomes.latest_run(outcomes.read(state), check_name(args.name))
+        chosen = [] if run is None else [run]
+        if not chosen:
+            raise DelegateError(f"the ledger has no run named {args.name}")
+    else:
+        by_id = {str(run.get("run_id")): run for run in every}
+        missing = [run_id for run_id in args.run_id if run_id not in by_id]
+        if missing:
+            raise DelegateError(f"the ledger has no run {missing[0]}")
+        chosen = [by_id[run_id] for run_id in dict.fromkeys(args.run_id)]
+    session = session_id(args)
+    for run in chosen:
+        require_owner(run.get("session"), session, f"run {run.get('name') or run.get('run_id')}")
+        if run.get("source", "work") not in outcomes.RECLASSIFIABLE:
+            raise DelegateError(f"run {run['run_id']} is a {run.get('source')} run and keeps that source")
+    for run in chosen:
+        outcomes.append(state, {
+            "event": "source", "run_id": run["run_id"], "at": outcomes.now(), "source": args.source,
+        })
+    print(json.dumps({"source": args.source, "runs": [run["run_id"] for run in chosen]}, indent=2))
     return 0
 
 
@@ -2066,6 +2099,11 @@ def configure_parser(root: argparse.ArgumentParser) -> None:
     run.add_argument("--mode", choices=MODES, default="read")
     run.add_argument("--name", help="Job name; also the worktree and branch suffix")
     run.add_argument("--prompt-file", help="Read the task from this file")
+    run.add_argument(
+        "--trial", action="store_true",
+        help="File the outcome as a trial: kept in the ledger, never counted by stats or auto. "
+        f"Also set by {outcomes.TRIAL_ENV}=1",
+    )
     run.add_argument("--timeout", type=float, help="Seconds before the worker is killed")
     run.add_argument("--profile", help="Use a named login for the explicit worker")
     run.add_argument(
@@ -2149,6 +2187,15 @@ def configure_parser(root: argparse.ArgumentParser) -> None:
     verdict.add_argument("--tests", choices=outcomes.TEST_RESULTS, help="Whether the suite passed on its edits")
     verdict.add_argument("--findings", type=int, help="Confirmed defects a review found in it")
     verdict.set_defaults(handler=record_verdict)
+
+    source = commands.add_parser(
+        "source", help="Move a finished job or part between everyday work and trials in the outcome ledger",
+    )
+    source.add_argument("name", nargs="?", help="Job or part name (its latest run)")
+    source.add_argument("source", choices=outcomes.RECLASSIFIABLE)
+    source.add_argument("--run-id", action="append", default=[], metavar="ID",
+                        help="A run ID instead of a name. Repeatable")
+    source.set_defaults(handler=record_source)
 
     listing = commands.add_parser("list", help="List delegate worktrees, branches and job status")
     listing.set_defaults(handler=list_jobs)
