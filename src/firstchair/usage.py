@@ -30,6 +30,8 @@ class Reply:
     usage: Usage
     # The account's real usage, when the provider reported it with this reply.
     quota: Quota | None = None
+    # The model the provider says did the work, when it reports one.
+    model: str | None = None
 
 
 def parse_usage(event: dict[str, object], *, extra_fields: tuple[str, ...] = ()) -> Usage:

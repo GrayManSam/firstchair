@@ -1,6 +1,7 @@
 """Parse the Claude Code headless text result envelope."""
 
 import json
+import re
 import time
 from dataclasses import replace
 
@@ -51,7 +52,32 @@ def parse_claude_json(output: bytes, *, version: str, returncode: int) -> Reply:
     text = result.get("result")
     if not isinstance(text, str) or not text.strip():
         raise ProviderError("malformed_response")
-    return Reply(text, parse_usage(result))
+    return Reply(text, parse_usage(result), model=main_model(result))
+
+
+MODEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@/\[\]-]{0,127}$")
+
+
+def main_model(result: dict[str, object]) -> str | None:
+    """The model that wrote most of the output, from the envelope's ``modelUsage``.
+
+    Claude Code can spend a few tokens on a small model beside the main one,
+    so the model with the most output tokens did the work. Anything malformed
+    reads as no model, never as a failed reply.
+    """
+    usage = result.get("modelUsage")
+    if not isinstance(usage, dict) or not usage:
+        return None
+    best, most = None, -1
+    for name, counts in usage.items():
+        if not isinstance(name, str) or not MODEL_NAME.fullmatch(name) or not isinstance(counts, dict):
+            return None
+        output = counts.get("outputTokens")
+        if type(output) is not int or output < 0:
+            return None
+        if output > most:
+            best, most = name, output
+    return best
 
 
 def parse_claude_stream_reply(output: bytes, *, version: str, returncode: int) -> Reply:

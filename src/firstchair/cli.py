@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 import sys
 from time import monotonic
 from functools import partial
@@ -10,6 +11,7 @@ from typing import cast
 
 from . import accounts, describe_version
 from .config import read_synthetic_config
+from . import bench, outcomes
 from .conductor import configure_parser as configure_conduct_parser
 from .conductor import execute as execute_conduct
 from .delegation import configure_parser as configure_delegate_parser
@@ -75,6 +77,24 @@ class _Version(argparse.Action):
     def __call__(self, parser: argparse.ArgumentParser, *_: object) -> None:
         print(describe_version())
         parser.exit()
+
+
+def _stats(args: argparse.Namespace) -> int:
+    from .delegation import DelegateError, ledger_state, repo_root
+
+    try:
+        repo = repo_root(Path(args.repo or Path.cwd()))
+    except DelegateError as error:
+        print(json.dumps({"error": str(error)}), file=sys.stderr)
+        return 2
+    if args.since is not None and not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9:+.Z-]*)?", args.since):
+        print(json.dumps({"error": "--since must be an ISO date such as 2026-12-01"}), file=sys.stderr)
+        return 2
+    report = outcomes.summarize(
+        outcomes.read(ledger_state(repo)), kind=args.kind, since=args.since, source=args.source,
+    )
+    print(json.dumps(report, indent=2))
+    return 0
 
 
 def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
@@ -161,6 +181,20 @@ def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
     configure_delegate_parser(delegate)
     conduct = commands.add_parser("conduct", help="Run a score of workers from the primary seat")
     configure_conduct_parser(conduct)
+    stats = commands.add_parser(
+        "stats", help="Report worker outcomes by provider, model, effort and kind of work",
+    )
+    stats.add_argument("--repo", help="Project whose outcome ledger to read (default: current checkout)")
+    stats.add_argument("--kind", choices=outcomes.KINDS, help="Only this kind of work")
+    stats.add_argument("--since", metavar="DATE", help="Only runs on or after this ISO date")
+    stats.add_argument(
+        "--source", choices=(*outcomes.SOURCES, "all"), default="work",
+        help="Everyday work, bench runs, grader runs or all (default: work)",
+    )
+    bench_parser = commands.add_parser(
+        "bench", help="Measure seats on fixed tasks with hidden tests (uses real quota)",
+    )
+    bench.configure_parser(bench_parser)
     auth = commands.add_parser("auth", help="Manage named provider logins")
     accounts.configure_parser(auth)
     args = parser.parse_args(argv)
@@ -170,6 +204,10 @@ def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
         return execute_delegation(args)
     if args.command == "conduct":
         return execute_conduct(args)
+    if args.command == "bench":
+        return bench.execute(args)
+    if args.command == "stats":
+        return _stats(args)
     if args.state_dir is None:
         args.state_dir = default_state_dir()
 

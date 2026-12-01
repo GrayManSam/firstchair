@@ -78,6 +78,35 @@ The conductor starts another Grok process when the seat is `self`.
 - [ ] Run a real score with a limit above 1, a cancel, and a resume against
       the installed provider CLIs. Coverage so far is synthetic.
 
+## Measured orchestration
+
+[Design and research](docs/engineering/measured-orchestration.md) ·
+[Operator guide](docs/orchestration.md#measure-every-worker)
+
+- [x] Record kind, requested model, effort, CLI version, prompt template and
+      wall time on every part, append to an outcome ledger, and add
+      `delegate verdict`.
+- [x] Record verdicts without the lead: from the merge at `delegate finish`,
+      from review parts' `Verdict:` lines, from an opt-in grader, and test
+      results from a `check` command.
+- [x] Read the model actually used from Claude Code's output. Codex and Grok
+      record `unknown`.
+- [ ] Confirm Claude Code's `modelUsage` field on a real host run, and find a
+      way to read the model used from Codex and Grok.
+- [x] Report outcomes by provider, model, effort and kind, with sample sizes
+      and intervals (`firstchair stats`).
+- [ ] Show the report in the console.
+- [x] Let a follow-up review a write part's diff. Require a different model
+      family for review parts and refuse write parts with overlapping paths in
+      one wave.
+- [x] Add the `fanout-read`, `build-review` and `build-review-fix` presets
+      with a round limit.
+- [x] Version prompt templates per provider and mode.
+- [x] Add an opt-in bench of fixture tasks with hidden tests, repeated runs
+      and judging in both orders.
+- [x] Route `auto` from evidence, with static fallback, exploration and
+      recorded reasons.
+
 ## Beta and release
 
 - [ ] Implement guarded recovery, eligible-provider fallback, bounded concurrency and explicit workspace isolation.
@@ -88,7 +117,7 @@ The conductor starts another Grok process when the seat is `self`.
 - [ ] Read Grok Build usage when its CLI offers a headless way. Read Claude usage from the stage's own output so no extra prompt is needed.
 - [x] Rotate accounts for `delegate` and `conduct` workers.
 - [ ] Verify rotation across several real signed-in accounts of one provider.
-- [ ] Route among models using task requirements.
+- [x] Route among models using task requirements (evidence-based `auto`, see Measured orchestration).
 - [ ] Verify state backup, restart, migration and workspace recovery paths with synthetic data.
 - [ ] Rehearse install and upgrade on advertised platforms. Record opt-in provider smoke results.
 - [ ] Cut a beta, triage compatibility feedback, and close release-blocking reliability and security defects.

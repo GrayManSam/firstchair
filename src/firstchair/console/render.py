@@ -34,6 +34,7 @@ STATUS = {
     "cooling_down": ("◌", "warn"),
     "cancelled": ("■", "muted"),
     "not_started": ("–", "muted"),
+    "skipped": ("↷", "muted"),
     "queued": ("○", "muted"),
 }
 

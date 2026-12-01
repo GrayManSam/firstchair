@@ -265,8 +265,10 @@ Report security problems through the [security policy](SECURITY.md).
 | `firstchair doctor` | Find and version-check the assistants |
 | `firstchair run` | Plan, review and answer one task |
 | `firstchair runs`, `status`, `resume`, `recover` | List, show, continue or close out saved runs |
-| `firstchair delegate run\|list\|diff\|apply\|collect\|finish` | One worker in its own worktree |
-| `firstchair conduct plan\|run\|status\|cancel\|resume` | A score of several workers |
+| `firstchair delegate run\|list\|diff\|apply\|collect\|finish\|verdict` | One worker in its own worktree |
+| `firstchair conduct plan\|run\|status\|cancel\|resume` | A score of several workers, or a preset such as `build-review-fix` |
+| `firstchair stats` | How each provider, model and effort did, by kind of work |
+| `firstchair bench plan\|run` | Measure seats on fixed tasks with hidden tests (uses real quota) |
 | `firstchair auth login\|check\|list\|usage\|clear-cooldown` | Named sign-ins and their usage |
 
 Every command takes `--help`. Commands print JSON, so scripts and agent
@@ -277,6 +279,7 @@ sessions can read them.
 | What | Where |
 | --- | --- |
 | Runs, score boards, job records | `.firstchair/` in the project (Git-ignored) |
+| Worker outcomes and verdicts | `.firstchair/ledger/outcomes.jsonl` in the project, counts and names only |
 | Worker worktrees | `~/.cache/firstchair/worktrees/PROJECT/` |
 | Named sign-ins and the usage ledger | `~/.local/state/firstchair/` |
 | Console settings, logs and replies of work it started | `~/.local/state/firstchair/console/`, readable only by you |

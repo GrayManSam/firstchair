@@ -200,6 +200,14 @@ success fixture follows.
 {"type":"result","subtype":"success","is_error":false,"result":"Synthetic reply"}
 ```
 
+For the outcome ledger, the parser also reads the optional `modelUsage`
+object, keyed by model name, and records the model with the most
+`outputTokens` as the model used, since Claude Code can spend a few tokens on
+a small model beside the main one. A missing or malformed `modelUsage` records
+no model and never fails the reply. This field has not yet been confirmed on a host
+run of 2.1.329, so the invented fixtures are the only evidence for its shape. Codex `exec --json` and Grok's JSON result carry no model field that
+these parsers accept, so their runs record the model used as `unknown`.
+
 ### Grok Build 1.0.77
 
 The host evidence establishes newline-delimited JSON framing for
