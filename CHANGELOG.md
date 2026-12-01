@@ -9,6 +9,10 @@
 - Every provider led a real five-part score, one read part per provider,
   with `--limit 4` and account rotation. All 25 parts completed with
   measured usage.
+- Every provider also completed a real write part: Codex, Claude Code,
+  Grok Build (with `--allow-grok-write`), Copilot and Antigravity each wrote
+  one new test file inside its declared path, and each part's `check`
+  passed. The edits were thrown away after review.
 - A failed `delegate` or `conduct` worker names its cause in a `failure`
   field on the summary and the board row: `rate_limited`,
   `authorization_failed`, `provider_exit` or `malformed_response`. Codex and
