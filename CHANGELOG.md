@@ -2,12 +2,25 @@
 
 ## Unreleased
 
+- A failed `delegate` or `conduct` worker names its cause in a `failure`
+  field on the summary and the board row: `rate_limited`,
+  `authorization_failed`, `provider_exit` or `malformed_response`. Codex and
+  Claude Code refusals are read from their output. The provider's message is
+  not kept. A `rate_limited` worker puts its account in a rest, so rotation
+  skips it. Before this, a Codex worker that ran out of credits in a real
+  score showed only `failed` with exit code 1.
+- `conduct resume` keeps the limit saved on the board when neither
+  `--limit` nor the score sets one. Before, a score started with
+  `--limit 2` resumed one part at a time.
+- A Codex turn that fails with `401 Unauthorized` or `403 Forbidden` is
+  reported as `authorization_failed`, not `provider_exit`. A named Codex
+  sign-in with no credentials showed this in a real score.
 - A Grok read worker in `delegate` and `conduct` uses the live adapter's
   deny rules: `--permission-mode dontAsk`, `--disable-web-search`, tools
   `read_file,list_dir,grep`, and `--deny` for `mcp__*`, `Edit`, `Write`,
   `Bash`, `run_terminal_command` and `WebFetch`. A write worker stays
-  `bypassPermissions`. The flags match `grok --help` on 1.0.77. No prompt
-  was sent.
+  `bypassPermissions`. The flags match `grok --help` on 1.0.77, and real
+  read parts completed with them in a live score.
 - Setup sign-in runs the provider's own login. `firstchair auth login` still
   needs a profile name.
 - A confined Antigravity worker keeps `~/.gemini`, not the whole home.

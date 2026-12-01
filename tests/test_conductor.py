@@ -328,6 +328,9 @@ class ConductorTests(unittest.TestCase):
             [part["status"] for part in summary["parts"]],
             ["completed", "failed", "not_started"],
         )
+        # The board names the cause as a code.
+        self.assertEqual(summary["parts"][1]["failure"], "provider_exit")
+        self.assertNotIn("failure", summary["parts"][0])
         self.assertFalse((self.repo / ".firstchair" / "delegations" / "contract").exists())
         self.assertFalse((self.temp / "worktrees" / "repo" / "contract").exists())
         code, output, _ = self._main("status", "stopped")
@@ -467,6 +470,23 @@ class ConductorTests(unittest.TestCase):
         )
         self.assertNotIn(SENTINEL, output)
         self.assertNotIn("reply", output)
+        # Resume keeps the limit the score started with unless --limit changes it.
+        code, output, error = self._main("resume", "--name", "wave-stop", "--score", score)
+        self.assertEqual(code, 0, error)
+        resumed = json.loads(output)
+        self.assertEqual((resumed["status"], resumed["limit"]), ("completed", 2))
+        self.assertEqual(self._board("wave-stop")["limit"], 2)
+
+    def test_resume_takes_a_new_limit_from_the_flag(self):
+        score = self._score([self._part("parser", "codex"), self._part("contract", "claude")])
+        with mock.patch.dict(os.environ, {"FAKE_WORKER_EXIT": "3"}):
+            code, _, error = self._main(
+                "run", "--lead", "grok", "--name", "relimit", "--score", score, "--limit", "2",
+            )
+        self.assertEqual(code, 1, error)
+        code, output, error = self._main("resume", "--name", "relimit", "--score", score, "--limit", "1")
+        self.assertEqual(code, 0, error)
+        self.assertEqual(json.loads(output)["limit"], 1)
 
     def test_earliest_failed_part_sets_the_score_exit_code(self):
         (self.bin / "grok").write_text(f"#!{sys.executable}\nimport time\ntime.sleep(60)\n")

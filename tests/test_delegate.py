@@ -38,6 +38,15 @@ if args[args.index("--sandbox") + 1] == "workspace-write":
     (cwd / "added.txt").write_text("invented change\\n")
 reply.write_text("## Summary\\nfake codex saw " + str(len(prompt)) + " bytes\\n")
 print('{"type":"thread.started","thread_id":"fixture"}')
+if "FAKE_CODEX_REFUSAL" in os.environ:
+    message = os.environ["FAKE_CODEX_REFUSAL"]
+    for event in (
+        {"type": "turn.started"},
+        {"type": "error", "message": message},
+        {"type": "turn.failed", "error": {"message": message}},
+    ):
+        print(json.dumps(event))
+    sys.exit(1)
 for event in (
     {"type": "turn.started"},
     {"type": "item.completed", "item": {"id": "fake", "type": "agent_message", "text": "Fixture"}},
@@ -793,6 +802,50 @@ class DelegateTests(unittest.TestCase):
         events = ledger["accounts"]["codex"]["events"]
         self.assertEqual([event[1] for event in events], [50])
         self.assertNotIn("Review", json.dumps(ledger))
+
+    def test_an_out_of_credits_worker_is_named_and_cools_its_account(self):
+        refusal = "Your workspace is out of credits. Invented fixture text."
+        with mock.patch.dict(os.environ, {"FAKE_CODEX_REFUSAL": refusal}):
+            code, out, error = self._main("run", "codex", "Review", "--name", "broke")
+        self.assertEqual(code, 1, error)
+        summary = json.loads(out)
+        self.assertEqual((summary["status"], summary["failure"]), ("failed", "rate_limited"))
+        self.assertNotIn("Invented fixture", out)
+        ledger_file = self.temp / "state" / "firstchair" / "account-ledger.json"
+        entry = json.loads(ledger_file.read_text())["accounts"]["codex"]
+        self.assertEqual(entry["last_error"], "rate_limited")
+        self.assertGreater(entry["cooldown_until"], time.time())
+        self.assertNotIn("Invented fixture", ledger_file.read_text())
+
+        ledger_file.unlink()
+        with mock.patch.dict(os.environ, {"FAKE_WORKER_EXIT": "1"}):
+            code, out, _ = self._main("run", "codex", "Review", "--name", "plain")
+        self.assertEqual((code, json.loads(out)["failure"]), (1, "provider_exit"))
+        # A failure that is not a refusal puts no account in a cooldown.
+        self.assertFalse(ledger_file.exists())
+
+    def test_rotation_cools_the_account_that_ran_out(self):
+        from firstchair.accounts import account_environment
+        from firstchair.quota import Quota, Window
+
+        state = self.temp / "xdg"
+        state.mkdir(mode=0o700)
+
+        def reader(provider, profile, **_):
+            return Quota((Window(10 if profile == "spare" else 50, 300, 2_000_000_000),), True, time.time())
+
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(state)}), \
+                mock.patch.object(delegate, "read_quota", side_effect=reader):
+            account_environment("codex", "spare", create=True)
+            with mock.patch.dict(os.environ, {"FAKE_CODEX_REFUSAL": "out of credits"}):
+                code, out, error = self._main("run", "codex", "Review", "--name", "spent", "--rotate-accounts")
+            self.assertEqual(code, 1, error)
+            summary = json.loads(out)
+            self.assertEqual((summary["account"], summary["failure"]), ("codex:spare", "rate_limited"))
+            code, out, error = self._main("run", "codex", "Review", "--rotate-accounts", "--dry-run")
+            self.assertEqual(code, 0, error)
+            # The cooled account is passed over for the default sign-in.
+            self.assertEqual(json.loads(out)["account"], "codex")
 
     def test_finish_needs_no_force_once_the_edits_were_applied(self):
         self.assertEqual(self._main("run", "codex", "x", "--mode", "write", "--name", "taken")[0], 0)

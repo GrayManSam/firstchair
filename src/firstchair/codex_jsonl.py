@@ -20,10 +20,13 @@ CodexReply = Reply
 # Phrases in a failed turn's message that mean the account has no usage or
 # credit left. Only the code is reported, never the provider's message.
 OUT_OF_USAGE = ("out of credits", "usage limit", "rate limit", "add credits", "quota")
+# A failed turn's message for a request the API refused to authenticate.
+REFUSED_SIGN_IN = ("401 unauthorized", "403 forbidden")
 
 
 def _refusal(output: bytes) -> str | None:
-    """``rate_limited`` when a failed turn says the account is out of usage or credits."""
+    """``rate_limited`` when a failed turn says the account is out of usage or credits,
+    ``authorization_failed`` when it says the API refused the sign-in."""
     try:
         lines = output.decode("utf-8", errors="replace").split("\n")
     except (AttributeError, ValueError):
@@ -39,9 +42,20 @@ def _refusal(output: bytes) -> str | None:
             continue
         detail = event.get("error") if event.get("type") == "turn.failed" else event
         message = detail.get("message") if isinstance(detail, dict) else None
-        if isinstance(message, str) and any(phrase in message.lower() for phrase in OUT_OF_USAGE):
+        if not isinstance(message, str):
+            continue
+        if any(phrase in message.lower() for phrase in OUT_OF_USAGE):
             return "rate_limited"
+        if event.get("type") == "turn.failed" and any(
+            phrase in message.lower() for phrase in REFUSED_SIGN_IN
+        ):
+            return "authorization_failed"
     return None
+
+
+def codex_failure(output: bytes) -> str:
+    """A failed run's cause as a code: ``rate_limited``, ``authorization_failed`` or ``provider_exit``."""
+    return _refusal(output) or "provider_exit"
 
 
 def parse_codex_jsonl(output: bytes, *, version: str, returncode: int) -> Reply:

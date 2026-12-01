@@ -36,6 +36,7 @@ except ImportError:  # No POSIX file locks on this platform.
 
 from . import outcomes
 from .delegation import (
+    WORKER_FAILURES,
     BRANCH_PREFIX,
     DEFAULT_TIMEOUT,
     LEAD_NAMES,
@@ -756,7 +757,7 @@ def run_score(
 
 def resume_score(
     repo: Path, name: str, parts: tuple[Part, ...], *,
-    with_changes: bool = False, limit: int = 1, allow_grok_write: bool = False,
+    with_changes: bool = False, limit: int | None = None, allow_grok_write: bool = False,
     session: str | None = None, rotate_accounts: bool = False, explore: bool = True,
     team: frozenset[str] | None = None,
 ) -> tuple[int, dict[str, object]]:
@@ -769,10 +770,17 @@ def resume_score(
     or branch behind is refused until the lead has dealt with it.
     """
     name = check_name(name)
-    limit = check_limit(limit)
+    if limit is not None:
+        limit = check_limit(limit)
     if fcntl is None:
         raise DelegateError("resume needs POSIX file locks to prove the conductor is gone")
     board = read_board(repo, name)
+    if limit is None:
+        # Without a flag or a score limit, the limit the score started with still applies.
+        try:
+            limit = check_limit(board.get("limit", 1))
+        except DelegateError:
+            raise DelegateError(f"score {name} has a board this conductor cannot resume") from None
     require_owner(board.get("session"), session, f"score {name}")
     session = session or session_id(argparse.Namespace(), create=True)
     lead = board.get("lead")
@@ -925,6 +933,8 @@ def _perform(
         exit_code = summary.get("exit_code")
         row["status"] = status
         row["exit_code"] = exit_code if type(exit_code) is int else None
+        if status == "failed" and summary.get("failure") in WORKER_FAILURES:
+            row["failure"] = summary["failure"]
         text = summary.get("reply")
         if isinstance(text, str) and text:
             replies[index] = text
@@ -1173,7 +1183,7 @@ def _run(args: argparse.Namespace) -> int:
     score = read_score(Path(args.score))
     if args.with_changes and any(part.base is not None for part in score.parts):
         raise DelegateError("--with-changes carries work made on HEAD; leave base out of the score")
-    limit = flag if flag is not None else (score.limit if score.limit is not None else 1)
+    limit = flag if flag is not None else score.limit
     if args.resume:
         code, printable = resume_score(
             repo, args.name, score.parts, with_changes=args.with_changes, limit=limit,
@@ -1182,7 +1192,8 @@ def _run(args: argparse.Namespace) -> int:
         )
     else:
         code, printable = run_score(
-            repo, args.lead, args.name, score.parts, with_changes=args.with_changes, limit=limit,
+            repo, args.lead, args.name, score.parts, with_changes=args.with_changes,
+            limit=limit if limit is not None else 1,
             allow_grok_write=args.allow_grok_write, session=session_id(args, create=True),
             rotate_accounts=args.rotate_accounts, explore=score.explore,
             team=parse_team(args.lead, args.providers),
@@ -1291,7 +1302,7 @@ def configure_parser(root: argparse.ArgumentParser) -> None:
     resume.add_argument("--score", required=True, help="The same JSON score file")
     resume.add_argument(
         "--limit", metavar="N",
-        help=f"Parts to run at once, 1 through {MAX_LIMIT} (default: the score's limit, else 1)",
+        help=f"Parts to run at once, 1 through {MAX_LIMIT} (default: the score's limit, else the saved one)",
     )
     resume.add_argument(
         "--with-changes", action="store_true",

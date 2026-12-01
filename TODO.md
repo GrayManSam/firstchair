@@ -75,8 +75,12 @@ The conductor starts another Grok process when the seat is `self`.
       cancel, resume, collect, and finish from another session.
 - [x] Give the Grok read worker the deny rules the live adapter uses, then
       verify the command against the installed Grok CLI.
-- [ ] Run a real score with a limit above 1, a cancel, and a resume against
-      the installed provider CLIs. Coverage so far is synthetic.
+- [x] Run a real score with a limit above 1, a cancel, and a resume against
+      the installed provider CLIs. Grok Build 1.0.77 and Claude Code ran a
+      limit-2 wave, a cancel stopped the running Claude part, and resume
+      ran it and the last part without replaying the completed one.
+- [ ] Repeat that score with a Codex part. Both Codex sign-ins on the
+      development host were unusable: one out of credits, one not signed in.
 
 ## Measured orchestration
 

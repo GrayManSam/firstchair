@@ -45,13 +45,17 @@ gate still needs real-provider runs and recovery rehearsals.
   usage from their own `/usage` screens, each checked with one real call.
   A named Antigravity sign-in gets a private home folder, because `agy`
   keeps its sign-in under the home directory.
-- A Grok read worker uses the same deny rules as the live adapter. The
-  flags were checked against `grok --help` on 1.0.77. No prompt was sent.
+- A Grok read worker uses the same deny rules as the live adapter, checked
+  on Grok Build 1.0.77 with real read parts in a score.
+- A real score with a limit of 2, a cancel and a resume ran against Grok
+  Build and Claude Code. A failed worker now names its cause, such as
+  `rate_limited` or `authorization_failed`.
 
 **Next, for the beta**
 
-- A real score with a limit above 1, a cancel and a resume against the
-  installed provider CLIs. Coverage so far is synthetic.
+- The same real score with a Codex part. A limit-2 score, a cancel and a
+  resume ran against Grok Build and Claude Code. Codex had no usable
+  sign-in.
 - A published platform, Python and provider version matrix, clean-install
   and upgrade rehearsals, and branch protection on `main`.
 - Rotation across several real Copilot or Antigravity accounts. It has not
