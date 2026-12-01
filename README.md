@@ -160,6 +160,18 @@ firstchair delegate finish parser-test --delete-branch
 `auto` picks a worker for you based on who leads, and `self` starts another
 copy of the lead's own assistant.
 
+**Your choice of lead and team.** Any of the five assistants can lead
+(`--lead claude|codex|grok|copilot|agy`), and `--providers` picks which of
+them it may use: one, some or all five. The lead is always on the team. A
+lead on its own still gets workers: they're more copies of itself, and it
+reviews its own work. Set `FIRSTCHAIR_PROVIDERS=claude,agy` to make a team
+your default.
+
+```sh
+firstchair conduct run --lead agy --providers agy --name solo --score score.json
+firstchair conduct run --lead grok --providers claude,copilot --name trio --score score.json
+```
+
 **A score** is a JSON file of up to eight parts. The conductor runs them
 one at a time, or up to four at once with `--limit`. It stops starting new
 parts after a failure. A part can read an earlier part's reply with

@@ -145,6 +145,9 @@ class DelegateTests(unittest.TestCase):
     def test_auto_falls_back_only_to_an_eligible_installed_worker(self):
         with mock.patch.object(delegate.shutil, "which", side_effect={"codex": "/fake/codex", "grok": None}.get):
             self.assertEqual(delegate.select_worker("auto", "claude", "read"), "codex")
+            # With no other worker installed, auto runs the lead's own provider.
+            self.assertEqual(delegate.select_route("auto", "codex", "read")[1]["rule"], "self")
+        with mock.patch.object(delegate.shutil, "which", return_value=None):
             with self.assertRaisesRegex(delegate.DelegateError, "no eligible read worker"):
                 delegate.select_worker("auto", "codex", "read")
         # Automatic write selection never reaches Grok, whichever seat leads.

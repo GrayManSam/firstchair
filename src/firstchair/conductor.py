@@ -40,6 +40,7 @@ from .delegation import (
     DEFAULT_TIMEOUT,
     LEAD_NAMES,
     PROMPT_TEMPLATES,
+    parse_team,
     DelegateError,
     check_paths,
     find_job,
@@ -421,6 +422,7 @@ def _reviewed(part: Part) -> str | None:
 def plan_score(
     lead: str, parts: tuple[Part, ...], *, allow_grok_write: bool = False,
     repo: Path | None = None, explore: bool = True, fixed: dict[str, str] | None = None,
+    team: frozenset[str] | None = None,
 ) -> dict[str, object]:
     """Resolve every seat without creating a worktree or a board.
 
@@ -428,6 +430,8 @@ def plan_score(
     is given. A review part never runs on the provider whose work it checks,
     unless it sets ``same_family``. ``fixed`` gives the providers that parts
     already ran on, which resume keeps instead of routing them again.
+    ``team`` limits every seat to the providers the person picked. A team of
+    the lead alone reviews its own work, as if every review set ``same_family``.
     """
     if lead not in LEAD_NAMES:
         raise DelegateError(f"unknown lead {lead}")
@@ -441,13 +445,17 @@ def plan_score(
     provider_of: dict[str, str] = {}
     for part in parts:
         target = _reviewed(part)
-        avoid = frozenset({provider_of[target]}) if target in provider_of and not part.same_family else frozenset()
+        solo = team is not None and team == {lead}
+        avoid = (
+            frozenset({provider_of[target]})
+            if target in provider_of and not part.same_family and not solo else frozenset()
+        )
         if fixed and part.name in fixed:
             provider, reason = fixed[part.name], None
         else:
             provider, reason = resolve_route(
                 part.seat, lead, part.mode, allow_grok_write=allow_grok_write, kind=part.kind,
-                name=part.name, evidence=evidence, avoid=avoid,
+                name=part.name, evidence=evidence, avoid=avoid, team=team,
             )
         if avoid and provider in avoid:
             raise DelegateError(
@@ -484,7 +492,10 @@ def plan_score(
             if getattr(part, field) is not None:
                 item[field] = getattr(part, field)
         resolved.append(item)
-    return {"status": "planned", "lead": lead, "parts": resolved}
+    planned: dict[str, object] = {"status": "planned", "lead": lead, "parts": resolved}
+    if team is not None:
+        planned["providers"] = sorted(team)
+    return planned
 
 
 def board_path(repo: Path, name: str) -> Path:
@@ -698,6 +709,7 @@ def run_score(
     repo: Path, lead: str, name: str, parts: tuple[Part, ...], *,
     with_changes: bool = False, limit: int = 1, allow_grok_write: bool = False,
     session: str | None = None, rotate_accounts: bool = False, explore: bool = True,
+    team: frozenset[str] | None = None,
 ) -> tuple[int, dict[str, object]]:
     """Run parts in input order, ``limit`` at a time.
 
@@ -709,7 +721,7 @@ def run_score(
     session = session or session_id(argparse.Namespace(), create=True)
     if with_changes and any(part.builds_on is not None for part in parts):
         raise DelegateError("--with-changes carries work made on HEAD; builds_on picks the base")
-    planned = plan_score(lead, parts, allow_grok_write=allow_grok_write, repo=repo, explore=explore)
+    planned = plan_score(lead, parts, allow_grok_write=allow_grok_write, repo=repo, explore=explore, team=team)
     path = board_path(repo, name)
     if path.parent.exists():
         raise DelegateError(f"score {name} already exists")
@@ -734,7 +746,7 @@ def run_score(
         lock = _lock(path.parent)
         return _perform(
             repo, lead, name, parts, rows, with_changes, limit, allow_grok_write, session, rotate_accounts,
-            assignments,
+            assignments, team=team,
         )
     finally:
         if lock is not None:
@@ -746,6 +758,7 @@ def resume_score(
     repo: Path, name: str, parts: tuple[Part, ...], *,
     with_changes: bool = False, limit: int = 1, allow_grok_write: bool = False,
     session: str | None = None, rotate_accounts: bool = False, explore: bool = True,
+    team: frozenset[str] | None = None,
 ) -> tuple[int, dict[str, object]]:
     """Continue a score that has no live conductor.
 
@@ -766,6 +779,12 @@ def resume_score(
     saved = board.get("parts")
     if board.get("schema_version") != 1 or not isinstance(lead, str) or lead not in LEAD_NAMES:
         raise DelegateError(f"score {name} has a board this conductor cannot resume")
+    kept = board.get("providers")
+    if kept is not None:
+        # The providers picked when the score started still apply.
+        if not isinstance(kept, list) or not kept or not set(kept) <= set(LEAD_NAMES) or lead not in kept:
+            raise DelegateError(f"score {name} has a board this conductor cannot resume")
+        team = frozenset(kept)
     if not isinstance(saved, list) or len(saved) != len(parts):
         raise DelegateError(f"score file does not match the saved parts of {name}")
     if with_changes and any(part.builds_on is not None for part in parts):
@@ -790,7 +809,7 @@ def resume_score(
         if row["status"] in DONE and row.get("provider") in LEAD_NAMES
     }
     planned = plan_score(
-        lead, parts, allow_grok_write=allow_grok_write, repo=repo, explore=explore, fixed=ran,
+        lead, parts, allow_grok_write=allow_grok_write, repo=repo, explore=explore, fixed=ran, team=team,
     )["parts"]
     assert isinstance(planned, list)
     unfinished = {index for index, row in enumerate(saved) if row["status"] not in DONE}
@@ -832,7 +851,7 @@ def resume_score(
             rows.append(dict(row) if index not in pending else _row(planned[index], "queued"))
         return _perform(
             repo, lead, name, parts, rows, with_changes, limit, allow_grok_write, session, rotate_accounts,
-            planned,
+            planned, team=team,
         )
     finally:
         if lock is not None:
@@ -844,6 +863,7 @@ def _perform(
     repo: Path, lead: str, name: str, parts: tuple[Part, ...], rows: list[dict[str, object]],
     with_changes: bool, limit: int, allow_grok_write: bool = False, session: str | None = None,
     rotate_accounts: bool = False, planned: list[dict[str, object]] | None = None,
+    *, team: frozenset[str] | None = None,
 ) -> tuple[int, dict[str, object]]:
     """Run every part whose row is queued. The caller owns SIGTERM and the lock."""
     path = board_path(repo, name)
@@ -856,6 +876,8 @@ def _perform(
         "status": "running",
         "parts": rows,
     }
+    if team is not None:
+        board["providers"] = sorted(team)
     pending = [index for index, row in enumerate(rows) if row["status"] == "queued"]
     index_of = {part.name: index for index, part in enumerate(parts)}
     replies: dict[int, str] = {}
@@ -1087,6 +1109,8 @@ def _perform(
         "status": board["status"],
         "parts": shown,
     }
+    if team is not None:
+        printable["providers"] = sorted(team)
     return code, printable
 
 
@@ -1130,7 +1154,7 @@ def _plan(args: argparse.Namespace) -> int:
         repo = None  # Outside a checkout there is no ledger, so auto keeps its static order.
     planned = plan_score(
         args.lead, score.parts, allow_grok_write=args.allow_grok_write, repo=repo,
-        explore=score.explore,
+        explore=score.explore, team=parse_team(args.lead, args.providers),
     )
     print(json.dumps(planned, indent=2))
     return 0
@@ -1154,6 +1178,7 @@ def _run(args: argparse.Namespace) -> int:
             repo, args.lead, args.name, score.parts, with_changes=args.with_changes, limit=limit,
             allow_grok_write=args.allow_grok_write, session=session_id(args, create=True),
             rotate_accounts=args.rotate_accounts, explore=score.explore,
+            team=parse_team(args.lead, args.providers),
         )
     redact_record(printable)
     print(json.dumps(printable, indent=2))
@@ -1212,6 +1237,11 @@ def configure_parser(root: argparse.ArgumentParser) -> None:
 
     plan = commands.add_parser("plan", help="Resolve a score without starting workers")
     plan.add_argument("--lead", choices=LEAD_NAMES, required=True, help="Primary seat running this score")
+    plan.add_argument(
+    "--providers", metavar="LIST",
+        help="Providers this lead may use, comma-separated, or all; the lead is always included "
+        "(default: $FIRSTCHAIR_PROVIDERS, else all)",
+    )
     plan.add_argument("--score", required=True, help="JSON score file")
     plan.add_argument(
         "--allow-grok-write", action="store_true",
@@ -1221,6 +1251,11 @@ def configure_parser(root: argparse.ArgumentParser) -> None:
 
     run = commands.add_parser("run", help="Run a score, one part at a time unless a limit is set")
     run.add_argument("--lead", choices=LEAD_NAMES, required=True, help="Primary seat running this score")
+    run.add_argument(
+    "--providers", metavar="LIST",
+        help="Providers this lead may use, comma-separated, or all; the lead is always included "
+        "(default: $FIRSTCHAIR_PROVIDERS, else all)",
+    )
     run.add_argument("--name", required=True, help="Score name, also the board directory")
     run.add_argument("--score", required=True, help="JSON score file")
     # Kept as text so a bad value exits 2 with a JSON error like any other refusal.

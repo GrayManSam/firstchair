@@ -4,6 +4,7 @@ Every fixture is synthetic: no real reply, account name or session.
 """
 
 import json
+import os
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -331,3 +332,74 @@ class AccountTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TeamTests(unittest.TestCase):
+    """Any seat may lead, and the person picks which 1 to 5 providers the lead may use."""
+
+    def setUp(self):
+        self.enterContext(mock.patch.object(delegate.shutil, "which", side_effect=lambda name: f"/fake/{name}"))
+        self.enterContext(mock.patch.dict("os.environ", {}, clear=False))
+        os.environ.pop(delegate.TEAM_VARIABLE, None)
+
+    def test_every_provider_can_lead(self):
+        for lead in delegate.PROVIDERS:
+            with self.subTest(lead=lead):
+                self.assertIn(lead, delegate.LEAD_NAMES)
+                self.assertEqual(delegate.resolve_route("self", lead, "read")[0], lead)
+
+    def test_parse_team(self):
+        self.assertIsNone(delegate.parse_team("claude", None))
+        self.assertIsNone(delegate.parse_team("claude", "all"))
+        self.assertEqual(delegate.parse_team("agy", "grok, Codex"), {"agy", "grok", "codex"})
+        self.assertEqual(delegate.parse_team("claude", "claude"), {"claude"})
+        for bad in ("", ",", "gemini", "claude,nope"):
+            with self.subTest(bad=bad), self.assertRaises(delegate.DelegateError):
+                delegate.parse_team("claude", bad)
+
+    def test_the_environment_sets_a_default_team(self):
+        with mock.patch.dict("os.environ", {delegate.TEAM_VARIABLE: "copilot"}):
+            self.assertEqual(delegate.parse_team("grok", None), {"grok", "copilot"})
+            self.assertEqual(delegate.parse_team("grok", "all"), None)
+
+    def test_auto_stays_inside_the_team(self):
+        team = frozenset({"claude", "agy"})
+        self.assertEqual(delegate.select_route("auto", "claude", "read", team=team)[0], "agy")
+        self.assertEqual(delegate.select_route("auto", "claude", "write", team=team)[0], "agy")
+
+    def test_a_named_seat_outside_the_team_is_refused(self):
+        with self.assertRaisesRegex(delegate.DelegateError, "not in this run's providers"):
+            delegate.resolve_route("codex", "claude", "read", team=frozenset({"claude", "grok"}))
+
+    def test_a_solo_lead_gets_workers_of_its_own_provider(self):
+        for lead in ("claude", "codex", "copilot", "agy", "grok"):
+            with self.subTest(lead=lead):
+                provider, reason = delegate.select_route("auto", lead, "read", team=frozenset({lead}))
+                self.assertEqual((provider, reason["rule"]), (lead, "self"))
+        with self.assertRaisesRegex(delegate.DelegateError, "no eligible write worker"):
+            delegate.select_route("auto", "grok", "write", team=frozenset({"grok"}))
+
+    def _preset(self, conductor):
+        import tempfile
+
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        score = folder / "score.json"
+        score.write_text(json.dumps({"preset": "build-review", "name": "s", "task": "t"}))
+        return conductor.read_score(score).parts
+
+    def test_a_solo_score_reviews_its_own_work(self):
+        from firstchair import conductor
+
+        parts = self._preset(conductor)
+        planned = conductor.plan_score("agy", parts, team=frozenset({"agy"}))
+        self.assertEqual({row["provider"] for row in planned["parts"]}, {"agy"})
+        self.assertEqual(planned["providers"], ["agy"])
+
+    def test_a_two_provider_score_keeps_review_on_the_other_one(self):
+        from firstchair import conductor
+
+        parts = self._preset(conductor)
+        planned = conductor.plan_score("claude", parts, team=frozenset({"claude", "copilot"}))
+        providers = [row["provider"] for row in planned["parts"]]
+        self.assertEqual(len(set(providers)), 2)
+        self.assertTrue(set(providers) <= {"claude", "copilot"})

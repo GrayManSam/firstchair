@@ -889,6 +889,34 @@ def select_worker(provider: str, lead: str, mode: str) -> str:
     return select_route(provider, lead, mode)[0]
 
 
+TEAM_VARIABLE = "FIRSTCHAIR_PROVIDERS"
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def parse_team(lead: str, value: str | None) -> frozenset[str] | None:
+    """The providers this lead may use, from ``--providers`` or $FIRSTCHAIR_PROVIDERS.
+
+    A comma-separated list of provider names, or ``all``. The lead is always on
+    its own team, so ``--providers claude`` with lead ``claude`` is a solo lead
+    whose workers are more Claude Code processes. None means every provider.
+    """
+    if value is None:
+        value = os.environ.get(TEAM_VARIABLE) or None
+    if value is None or value.strip().lower() == "all":
+        return None
+    names = [name.strip().lower() for name in value.split(",") if name.strip()]
+    unknown = sorted(set(names) - set(PROVIDERS))
+    if unknown or not names:
+        raise DelegateError(
+            f"--providers takes names from {', '.join(PROVIDERS)}, or all"
+            + (f"; unknown: {', '.join(unknown)}" if unknown else "")
+        )
+    return frozenset({*names, lead})
+
+
 @dataclass(frozen=True)
 class Evidence:
     """What ``auto`` routing reads: the ledger, and whether it may explore."""
@@ -900,22 +928,33 @@ class Evidence:
 def select_route(
     provider: str, lead: str, mode: str, *, kind: str | None = None, name: str | None = None,
     evidence: Evidence | None = None, avoid: frozenset[str] = frozenset(),
+    team: frozenset[str] | None = None,
 ) -> tuple[str, dict[str, object] | None]:
     """Pick a worker and say why. Only ``auto`` has a choice to explain.
 
     ``auto`` keeps the static order until the ledger has enough judged runs,
     then ranks the installed candidates by their measured acceptance.
     ``avoid`` removes providers, such as the one whose work a review part checks.
+    ``team`` limits every choice to the providers the person picked. When no
+    other provider is left, ``auto`` runs the lead's own provider, the same as
+    seat ``self``, so a solo lead still gets workers.
     """
     if provider != "auto":
+        if team is not None and provider not in team:
+            raise DelegateError(f"{provider} is not in this run's providers ({', '.join(sorted(team))})")
         if shutil.which(provider) is None:
             raise DelegateError(f"{provider} is not on PATH")
         return provider, None
     order = [
         candidate for candidate in WORKER_ORDER[lead][mode]
-        if candidate not in avoid and shutil.which(candidate) is not None
+        if candidate not in avoid and (team is None or candidate in team)
+        and shutil.which(candidate) is not None
     ]
     if not order:
+        # Grok writes are never chosen automatically: they need --allow-grok-write and seat self.
+        fallback = lead not in avoid and not (lead == "grok" and mode == "write")
+        if fallback and (team is None or lead in team) and shutil.which(lead) is not None:
+            return lead, {"rule": "self", "kind": kind}
         raise DelegateError(f"no eligible {mode} worker for {LEAD_NAMES[lead]} is on PATH")
     if evidence is None or not evidence.events:
         return order[0], {"rule": "static", "kind": kind}
@@ -937,6 +976,7 @@ def resolve_seat(seat: str, lead: str, mode: str, *, allow_grok_write: bool = Fa
 def resolve_route(
     seat: str, lead: str, mode: str, *, allow_grok_write: bool = False, kind: str | None = None,
     name: str | None = None, evidence: Evidence | None = None, avoid: frozenset[str] = frozenset(),
+    team: frozenset[str] | None = None,
 ) -> tuple[str, dict[str, object] | None]:
     """``resolve_seat`` with the routing reason for an ``auto`` seat."""
     reason = None
@@ -950,7 +990,7 @@ def resolve_route(
         raise DelegateError(f"unknown seat {seat}")
     else:
         provider, reason = select_route(
-            seat, lead, mode, kind=kind, name=name, evidence=evidence, avoid=avoid,
+            seat, lead, mode, kind=kind, name=name, evidence=evidence, avoid=avoid, team=team,
         )
     if provider == "grok" and mode == "write" and allow_grok_write is not True:
         raise DelegateError(GROK_WRITE_REFUSAL)
@@ -1109,6 +1149,7 @@ def _resolve(
             evidence=load_evidence(repo, not getattr(args, "no_explore", False))
             if args.provider == "auto" else None,
             avoid=frozenset(getattr(args, "avoid", None) or ()),
+            team=parse_team(args.lead, _text(getattr(args, "providers", None))),
         )
     if getattr(args, "rotate_accounts", False):
         if args.profile is not None:
@@ -1903,6 +1944,11 @@ def configure_parser(root: argparse.ArgumentParser) -> None:
     run.add_argument("provider", choices=(*PROVIDERS, "auto", "self"))
     run.add_argument("--lead", choices=LEAD_NAMES, default="claude",
                      help="Agent running the lead session (default: claude)")
+    run.add_argument(
+        "--providers", metavar="LIST",
+        help="Providers this lead may use, comma-separated, or all; the lead is always included "
+        f"(default: ${TEAM_VARIABLE}, else all)",
+    )
     run.add_argument("task", nargs="?", help="Task text, or '-' to read stdin")
     run.add_argument("--mode", choices=MODES, default="read")
     run.add_argument("--name", help="Job name; also the worktree and branch suffix")

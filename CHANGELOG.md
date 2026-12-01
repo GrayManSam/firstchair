@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Pick the team: `--providers` on `delegate run`, `conduct plan` and
+  `conduct run` (or `FIRSTCHAIR_PROVIDERS`) limits a lead to the providers
+  you choose, from one to all five. The lead is always included. `auto`
+  runs the lead's own provider when no other is installed or allowed, and a
+  solo lead reviews its own work. A score's board keeps its team on resume.
 - GitHub Copilot CLI 1.0.117 and Antigravity CLI 1.5.20 join as seats
   `copilot` and `agy`: `firstchair run --provider`, delegate and conductor
   workers, leads, `doctor`, `auth check`, the console, and real usage read
