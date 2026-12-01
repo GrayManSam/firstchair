@@ -104,7 +104,7 @@ The conductor starts another Grok process when the seat is `self`.
       Copilot and Antigravity refused sign-ins, once each has been seen.
 - [x] Report outcomes by provider, model, effort and kind, with sample sizes
       and intervals (`firstchair stats`).
-- [ ] Show the report in the console.
+- [x] Show the report in the console (`o`, or `fchair stats`).
 - [x] Let a follow-up review a write part's diff. Require a different model
       family for review parts and refuse write parts with overlapping paths in
       one wave.

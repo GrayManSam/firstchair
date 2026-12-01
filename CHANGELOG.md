@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Trial runs stay out of the evidence. `--trial` on `delegate run`,
+  `conduct run` and `conduct resume`, or `FIRSTCHAIR_TRIAL=1`, files a
+  run's outcome with source `trial`: kept, but left out of `firstchair
+  stats` and never counted by `auto`. `firstchair delegate source NAME
+  trial` (or `--run-id`) moves a past run by appending an event, and
+  `work` moves it back. The 53 live check runs from 2026-12-01 in this
+  project's ledger were moved to trials.
+- A [support page](docs/support.md) lists platforms, Python versions and
+  verified provider CLI versions, with the evidence for each and the
+  features that need POSIX.
+- Verified Codex 0.172.0, Claude Code 2.1.333 and 2.1.334, and Antigravity
+  1.5.21 after real runs on Linux: `firstchair run`, read and write
+  workers, scores with cancel and resume, and usage readings. `doctor` now
+  reports every installed CLI on the development host as `verified`.
+- The console shows the `firstchair stats` report: press `o`, pick "How
+  each provider did" from the menu, or run `fchair stats`. Each group of
+  provider, model, effort and kind shows its runs, judged runs, completion,
+  acceptance and test pass rates with 95% intervals, median time and
+  tokens, and says when it has too few judged runs to compare. A ledger is
+  read again only when it changes.
 - `delegate finish NAME --discard` throws a job away unjudged: worktree and
   branch removed, no verdict recorded. Finishing a trial run with
   `--delete-branch --force` recorded its work as rejected, which steers

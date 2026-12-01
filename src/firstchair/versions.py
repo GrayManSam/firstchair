@@ -6,11 +6,11 @@ from typing import Literal
 from .provider import ProviderError
 
 VERIFIED = {
-    "codex": ("0.170.0", "0.171.0"),
-    "claude": ("2.1.328", "2.1.329"),
+    "codex": ("0.170.0", "0.171.0", "0.172.0"),
+    "claude": ("2.1.328", "2.1.329", "2.1.333", "2.1.334"),
     "grok": ("1.0.77",),
     "copilot": ("1.0.117",),
-    "agy": ("1.5.20",),
+    "agy": ("1.5.20", "1.5.21"),
 }
 COMPATIBLE = {
     "codex": ((0, 170, 0), (0, 180, 0)),

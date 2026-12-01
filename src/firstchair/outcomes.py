@@ -32,7 +32,12 @@ except ImportError:  # No POSIX file locks on this platform.
 SCHEMA_VERSION = 1
 KINDS = ("design", "implement", "fix", "test", "review", "research", "docs")
 VERDICTS = ("accepted", "revised", "rejected")
-SOURCES = ("work", "bench", "grade")
+SOURCES = ("work", "bench", "grade", "trial")
+# Set to 1 for runs that check Firstchair itself rather than do work. Their
+# outcomes are filed as ``trial``: kept, but never counted as evidence.
+TRIAL_ENV = "FIRSTCHAIR_TRIAL"
+# The sources a lead may move a past run between. Bench and grade runs keep theirs.
+RECLASSIFIABLE = ("work", "trial")
 # Who judged a run, strongest first. A stronger judge's verdict stands over a
 # weaker one whatever the order: the lead's own word beats what Firstchair
 # read from a merge, which beats a reviewer's verdict, which beats a grader's.
@@ -103,7 +108,9 @@ def runs(events: list[dict[str, object]]) -> list[dict[str, object]]:
     """Outcomes with every later event folded in, oldest first.
 
     A later verdict, test result or findings count replaces an earlier one,
-    so the lead can correct a verdict by giving it again.
+    so the lead can correct a verdict by giving it again. A ``source`` event
+    moves a run between everyday work and trials, so a run recorded before
+    anyone said it was a trial can be set aside without rewriting the ledger.
     """
     by_id: dict[str, dict[str, object]] = {}
     order: list[str] = []
@@ -115,6 +122,9 @@ def runs(events: list[dict[str, object]]) -> list[dict[str, object]]:
         if kind == "outcome" and run_id not in by_id:
             by_id[run_id] = dict(event)
             order.append(run_id)
+        elif kind == "source" and run_id in by_id:
+            if event.get("source") in RECLASSIFIABLE and by_id[run_id].get("source", "work") in RECLASSIFIABLE:
+                by_id[run_id]["source"] = event["source"]
         elif kind == "check" and run_id in by_id:
             if event.get("tests") in TEST_RESULTS:
                 by_id[run_id]["tests"] = event["tests"]

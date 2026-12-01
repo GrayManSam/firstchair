@@ -54,8 +54,9 @@ gate still needs real-provider runs and recovery rehearsals.
 
 **Next, for the beta**
 
-- A published platform, Python and provider version matrix, clean-install
-  and upgrade rehearsals, and branch protection on `main`.
+- Clean-install and upgrade rehearsals, and branch protection on `main`.
+  The platform, Python and provider version matrix is published in
+  [support](docs/support.md).
 - Rotation across several real Copilot or Antigravity accounts. It has not
   been run.
 

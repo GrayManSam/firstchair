@@ -179,9 +179,16 @@ prerelease strings with `unsupported_provider_version`.
 
 | Provider | Verified versions | Accepted range |
 | --- | --- | --- |
-| Codex CLI | 0.170.0, 0.171.0 | 0.170.0 inclusive to 0.180.0 exclusive |
-| Claude Code | 2.1.328, 2.1.329 | 2.1.328 inclusive to 2.2.0 exclusive |
+| Codex CLI | 0.170.0, 0.171.0, 0.172.0 | 0.170.0 inclusive to 0.180.0 exclusive |
+| Claude Code | 2.1.328, 2.1.329, 2.1.333, 2.1.334 | 2.1.328 inclusive to 2.2.0 exclusive |
 | Grok Build | 1.0.77 | 1.0.77 inclusive to 1.1.0 exclusive |
+| GitHub Copilot CLI | 1.0.117 | 1.0.117 inclusive to 1.1.0 exclusive |
+| Antigravity CLI | 1.5.20, 1.5.21 | 1.5.20 inclusive to 1.6.0 exclusive |
+
+Codex 0.172.0, Claude Code 2.1.333 and 2.1.334, and Antigravity 1.5.21 were
+added on 2026-12-01 after real runs on Linux: a `firstchair run` plan,
+review and answer, read and write workers in a conductor score, and a usage
+reading without a prompt, each parsed with measured usage.
 
 Measured usage requires both input and output counts and at least one nonzero
 count. Missing, incomplete, or all-zero usage is recorded as unknown. Reported

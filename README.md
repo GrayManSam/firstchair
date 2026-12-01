@@ -55,6 +55,10 @@ firstchair doctor
 whether Firstchair has verified it, considers it compatible, or refuses it.
 An unsupported version is refused, never guessed at.
 
+Firstchair runs on Linux and macOS. Windows isn't supported. The
+[support page](docs/support.md) lists the verified version of each
+assistant and the evidence behind it.
+
 Leave off `[tui]` if you don't want the console. Every other command works
 without it.
 
@@ -62,7 +66,7 @@ without it.
 
 ```sh
 fchair                 # or just: firstchair
-fchair scores          # open straight to scores, workers, accounts or runs
+fchair scores          # open straight to scores, workers, accounts, runs or stats
 fchair --repo ../api   # also watch another checkout
 fchair --no-mouse      # leave clicks to tmux or another multiplexer
 ```
@@ -92,14 +96,15 @@ The menu below opens full views and the things the console can do:
 | Resume a score | Continues a score whose conductor died, without re-running completed parts |
 | Clear a cooldown | Lets a resting account be used again |
 | Refresh usage | Reads every account's real usage again. No prompt is sent |
+| How each provider did (`o`) | The `firstchair stats` report: runs, completion, acceptance and test pass rates with 95% intervals, median time and tokens, by provider, model, effort and kind. Groups with fewer than 5 judged runs say they are too few to compare |
 | Check providers | Runs `doctor` again |
 
 Work the console starts runs as a normal `firstchair` process in the
 background, so it keeps going after you close the console. You get an alert
 when a part, score or worker finishes or fails.
 
-**Keys:** arrows or `j`/`k` move, Enter chooses, Esc goes back. `s`, `w`
-and `a` jump to scores, workers and accounts. `n` starts a score, `d`
+**Keys:** arrows or `j`/`k` move, Enter chooses, Esc goes back. `s`, `w`,
+`a` and `o` jump to scores, workers, accounts and outcomes. `n` starts a score, `d`
 dispatches a worker, `f` refreshes, Ctrl-T switches between dark and light
 (remembered), `?` lists every key, and `q` or Ctrl-C quits. Every state is
 spelled out in words, not only shown as a color.
@@ -165,7 +170,9 @@ accepted, a deleted unmerged branch as rejected. That record steers `auto`
 later. Use `--discard` for work that was never meant to be kept, such as a
 trial run. It removes the worktree and branch and records no verdict.
 `firstchair delegate verdict NAME accepted|revised|rejected` sets the
-verdict yourself and outranks the automatic one.
+verdict yourself and outranks the automatic one. Add `--trial` to a run
+that only tests Firstchair, so it never counts as evidence, or move a past
+run with `firstchair delegate source NAME trial`.
 
 A failed worker names its cause in a `failure` field: `rate_limited`,
 `authorization_failed`, `provider_exit` or `malformed_response`. The
@@ -336,7 +343,7 @@ Report security problems through the [security policy](SECURITY.md).
 | `firstchair doctor` | Find and version-check the assistants |
 | `firstchair run` | Plan, review and answer one task |
 | `firstchair runs`, `status`, `resume`, `recover` | List, show, continue or close out saved runs |
-| `firstchair delegate run\|list\|diff\|apply\|collect\|finish\|verdict` | One worker in its own worktree |
+| `firstchair delegate run\|list\|diff\|apply\|collect\|finish\|verdict\|source` | One worker in its own worktree |
 | `firstchair conduct plan\|run\|status\|cancel\|resume` | A score of several workers, or a preset such as `build-review-fix` |
 | `firstchair stats` | How each provider, model and effort did, by kind of work |
 | `firstchair bench plan\|run` | Measure seats on fixed tasks with hidden tests (uses real quota) |
@@ -368,7 +375,8 @@ sign-in. CI runs Python 3.12–3.14 on Ubuntu and 3.12 on macOS. Read
 [CONTRIBUTING.md](CONTRIBUTING.md) first. The [roadmap](ROADMAP.md) and
 [to-do list](TODO.md) show what's next, and the [changelog](CHANGELOG.md)
 shows what changed. [Provider contracts](docs/provider-contracts.md) list
-the exact commands each adapter runs.
+the exact commands each adapter runs, and [support](docs/support.md) lists
+platforms, Python versions and verified CLI versions.
 
 Firstchair was called TriadMux. The `triadmux` command still works for one
 more release.

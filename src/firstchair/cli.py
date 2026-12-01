@@ -189,7 +189,7 @@ def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
     stats.add_argument("--since", metavar="DATE", help="Only runs on or after this ISO date")
     stats.add_argument(
         "--source", choices=(*outcomes.SOURCES, "all"), default="work",
-        help="Everyday work, bench runs, grader runs or all (default: work)",
+        help="Everyday work, bench runs, grader runs, trials or all (default: work)",
     )
     bench_parser = commands.add_parser(
         "bench", help="Measure seats on fixed tasks with hidden tests (uses real quota)",

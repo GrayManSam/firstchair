@@ -17,7 +17,7 @@ INSTALL_HINT = (
     "  uv tool install --prerelease allow 'firstchair[tui]'\n"
     "or  pip install 'firstchair[tui]'"
 )
-VIEWS = ("scores", "workers", "accounts", "runs")
+VIEWS = ("scores", "workers", "accounts", "runs", "stats")
 
 
 def main(argv: list[str] | None = None) -> int:

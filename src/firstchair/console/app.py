@@ -94,6 +94,7 @@ Everywhere
 
 Dashboard
   s  scores      w  workers      a  accounts
+  o  outcomes: how each provider did, from the outcome ledger
   n  start a score               d  dispatch a worker
   p  set up providers
 
@@ -178,6 +179,7 @@ class DashboardScreen(Screen):
         Binding("n", "app.start_score", "New score"),
         Binding("d", "app.dispatch_worker", "Dispatch"),
         Binding("p", "app.open('setup')", "Set up"),
+        Binding("o", "app.open('stats')", "Outcomes"),
         Binding("question_mark", "app.help", "Help"),
         Binding("escape,left", "menu_back", "Back", show=False),
         Binding("q", "app.quit", "Quit"),
@@ -207,6 +209,7 @@ class DashboardScreen(Screen):
             ("Watch workers", "workers"),
             ("Accounts and usage", "accounts"),
             ("Run history", "runs"),
+            ("How each provider did (outcomes)", "stats"),
             ("Start a score…", "start-score"),
             ("Dispatch a worker…", "dispatch"),
             ("Cancel a running score…", "cancel-menu"),
@@ -264,6 +267,7 @@ class DashboardScreen(Screen):
             "workers": partial(app.action_open, "workers"),
             "accounts": partial(app.action_open, "accounts"),
             "runs": partial(app.action_open, "runs"),
+            "stats": partial(app.action_open, "stats"),
             "setup": partial(app.action_open, "setup"),
             "start-score": app.action_start_score,
             "dispatch": app.action_dispatch_worker,
@@ -452,6 +456,20 @@ class RunsScreen(LiveList):
         return [(f"{r.project}/{r.run_id}", render.run_line(r, palette), r.status) for r in self.app.snap.work.runs]
 
 
+class StatsScreen(LiveList):
+    TITLE_TEXT = ("how each provider did · rates with 95% intervals · "
+                  "groups under 5 judged runs are too few to compare")
+    EMPTY_TEXT = ("No measured work yet. Each finished delegate job and score part is recorded; "
+                  "run firstchair stats for the same report as JSON.")
+
+    def rows(self, width: int, palette: Palette) -> list[tuple[str, Text, str]]:
+        return [
+            (f"{g.project}/{g.provider}/{g.model}/{g.effort}/{g.kind}", render.stats_line(g, palette),
+             f"{g.runs}|{g.judged}")
+            for g in self.app.snap.work.stats
+        ]
+
+
 class AccountsScreen(LiveList):
     TITLE_TEXT = "accounts · ┃ marks the switch point · x clear cooldown · r refresh usage"
     EMPTY_TEXT = "No accounts yet. Add one with firstchair auth login PROVIDER NAME, or cswap add."
@@ -547,7 +565,7 @@ class SetupScreen(LiveList):
 
 SCREENS: dict[str, type[LiveList]] = {
     "scores": ScoresScreen, "workers": WorkersScreen, "accounts": AccountsScreen, "runs": RunsScreen,
-    "setup": SetupScreen,
+    "setup": SetupScreen, "stats": StatsScreen,
 }
 
 

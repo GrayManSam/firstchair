@@ -856,3 +856,72 @@ class ReviewFindingsRegressionTests(Fixture):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TrialTests(Fixture):
+    """Runs that check Firstchair itself are kept, but never counted as evidence."""
+
+    def test_a_trial_run_is_filed_apart_from_work(self):
+        self.assertEqual(self._delegate("run", "codex", "x", "--name", "probe", "--trial")[0], 0)
+        with mock.patch.dict(os.environ, {outcomes.TRIAL_ENV: "1"}):
+            self.assertEqual(self._delegate("run", "codex", "x", "--name", "probe-env")[0], 0)
+        self.assertEqual(self._delegate("run", "codex", "x", "--name", "real")[0], 0)
+        self.assertEqual([self._run(name)["source"] for name in ("probe", "probe-env", "real")],
+                         ["trial", "trial", "work"])
+        events = outcomes.read(self.repo / ".firstchair")
+        self.assertEqual(sum(group["runs"] for group in outcomes.summarize(events)["groups"]), 1)
+        self.assertEqual(sum(group["runs"] for group in outcomes.summarize(events, source="trial")["groups"]), 2)
+
+    def test_conduct_trial_files_every_part_and_leaves_the_environment_as_it_was(self):
+        score = self._score({"parts": [
+            {"name": "a", "seat": "codex", "mode": "read", "task": "x"},
+            {"name": "b", "seat": "codex", "mode": "read", "task": "y"},
+        ]})
+        code, _, error = self._conduct("run", "--lead", "claude", "--name", "t", "--score", score, "--trial")
+        self.assertEqual(code, 0, error)
+        self.assertEqual({self._run(name)["source"] for name in ("a", "b")}, {"trial"})
+        self.assertNotIn(outcomes.TRIAL_ENV, os.environ)
+
+    def test_a_past_run_can_be_moved_to_trials_and_back_without_rewriting_the_ledger(self):
+        for name in ("one", "two"):
+            self.assertEqual(self._delegate("run", "codex", "x", "--name", name)[0], 0)
+        before = self._ledger_text()
+        code, out, error = self._delegate("source", "one", "trial")
+        self.assertEqual(code, 0, error)
+        self.assertEqual(json.loads(out)["runs"], [self._run("one")["run_id"]])
+        self.assertTrue(self._ledger_text().startswith(before))  # Appended, nothing rewritten.
+        self.assertEqual((self._run("one")["source"], self._run("two")["source"]), ("trial", "work"))
+        two = self._run("two")["run_id"]
+        self.assertEqual(self._delegate("source", "trial", "--run-id", two)[0], 0)
+        self.assertEqual(self._run("two")["source"], "trial")
+        self.assertEqual(self._delegate("source", "one", "work")[0], 0)
+        self.assertEqual(self._run("one")["source"], "work")
+
+    def test_moving_runs_is_refused_for_another_session_bench_runs_and_unknown_runs(self):
+        self.assertEqual(self._delegate("run", "codex", "x", "--name", "mine")[0], 0)
+        with mock.patch.dict(os.environ, {"FIRSTCHAIR_SESSION": "someone-else"}):
+            code, _, error = self._delegate("source", "mine", "trial")
+        self.assertEqual(code, 2)
+        self.assertIn("fixture-session", error)
+        for argv in (("source", "nobody", "trial"), ("source", "trial", "--run-id", "0" * 32),
+                     ("source", "trial"), ("source", "mine", "trial", "--run-id", "0" * 32)):
+            self.assertEqual(self._delegate(*argv)[0], 2, argv)
+        self.assertEqual(self._run("mine")["source"], "work")
+        # A bench run keeps its source even if a source event names it.
+        events = [
+            {"schema_version": 1, "event": "outcome", "run_id": "a" * 32, "provider": "codex", "source": "bench"},
+            {"schema_version": 1, "event": "source", "run_id": "a" * 32, "source": "work"},
+        ]
+        self.assertEqual(outcomes.runs(events)[0]["source"], "bench")
+
+
+class TrialRoutingTests(unittest.TestCase):
+    def test_trial_verdicts_are_not_evidence(self):
+        events = RoutingTests._judged(self, "grok", 6, 6, 0, mode="read")
+        lines = {"grok": "1.0", "codex": "0.170"}
+        self.assertEqual(outcomes.route(["codex", "grok"], events, mode="read", kind="review",
+                                        lines=lines, name="p", explore=False)[1]["rule"], "evidence")
+        moved = events + [{"schema_version": 1, "event": "source", "run_id": f"{index:032x}", "source": "trial"}
+                          for index in range(6)]
+        self.assertEqual(outcomes.route(["codex", "grok"], moved, mode="read", kind="review",
+                                        lines=lines, name="p", explore=False)[1]["rule"], "static")
