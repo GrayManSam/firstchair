@@ -17,6 +17,8 @@ class ProviderInventoryTests(unittest.TestCase):
                             "codex": "adapter_unavailable",
                             "claude": "adapter_unavailable",
                             "grok": "adapter_unavailable",
+                            "copilot": "adapter_unavailable",
+                            "agy": "adapter_unavailable",
                         },
                     )
             with self.assertRaisesRegex(ValueError, "offline mode"):

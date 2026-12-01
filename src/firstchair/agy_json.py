@@ -3,10 +3,16 @@
 ``agy --output-format json`` with the prompt on stdin prints one object:
 ``status`` (``SUCCESS`` on success), ``response`` (the reply), and ``usage``
 with ``input_tokens`` (cache reads included), ``output_tokens`` and
-``cache_read_tokens``. The result names no model.
+``cache_read_tokens``. The result names no model. It also carries
+``conversation_id``: Antigravity saves every headless run as a conversation,
+and ``forget_agy_conversation`` deletes that one when the run is over.
 """
 
 from __future__ import annotations
+
+import re
+import subprocess
+from collections.abc import Mapping
 
 from .provider import ProviderError
 from .strict_json import load_json
@@ -15,6 +21,7 @@ from .versions import check_version
 
 SUPPORTED_VERSION = "1.5.20"
 MAX_TOKEN_COUNT = (1 << 63) - 1
+CONVERSATION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
 def parse_agy_result(output: bytes) -> dict[str, object]:
@@ -62,3 +69,36 @@ def parse_agy_json(output: bytes, *, version: str, returncode: int) -> Reply:
         if "input_tokens" in counts and "output_tokens" in counts and (counts["input_tokens"] or counts["output_tokens"]):
             usage = Usage("measured", counts["input_tokens"], counts["output_tokens"])
     return Reply(text, usage)
+
+
+def agy_conversation_id(output: bytes) -> str | None:
+    """The saved conversation a headless run reports, or None."""
+    try:
+        conversation = parse_agy_result(output).get("conversation_id")
+    except ProviderError:
+        return None
+    if isinstance(conversation, str) and CONVERSATION_ID.fullmatch(conversation):
+        return conversation
+    return None
+
+
+def clean_command(executable: str, conversation: str) -> list[str]:
+    """Delete exactly one saved conversation. Without an ID, ``clean`` would match every one."""
+    if not CONVERSATION_ID.fullmatch(conversation):
+        raise ValueError("not a conversation ID")
+    return [executable, "conversations", "clean", "--yes", conversation]
+
+
+def forget_agy_conversation(executable: str, env: Mapping[str, str], output: bytes) -> bool:
+    """Delete the conversation this run saved. A failure leaves it in place and is not an error."""
+    conversation = agy_conversation_id(output)
+    if conversation is None:
+        return False
+    try:
+        result = subprocess.run(
+            clean_command(executable, conversation), env=dict(env), stdin=subprocess.DEVNULL,
+            capture_output=True, timeout=30, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0

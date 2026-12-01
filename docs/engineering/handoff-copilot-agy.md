@@ -1,8 +1,8 @@
 # Handoff: GitHub Copilot CLI and Antigravity CLI seats
 
-Status 2026-12-01: work in progress on branch `more-seats`, stacked on PR #16
-(`measured-orchestration`). Stopped at the owner's request when usage ran out.
-Not merge-ready.
+Status 2026-12-01: complete on branch `more-seats`, stacked on PR #16
+(`measured-orchestration`). The full suite passes. The open items from the
+first checkpoint are done; what remains is listed under "Still open".
 
 ## Safety note: Antigravity acts without asking in headless runs
 
@@ -44,22 +44,34 @@ empty allow list is not safe.
 - `quota.py`: `parse_copilot_usage`, `parse_agy_usage`, TUI readers.
 - `conductor.py` seats, `inventory.py`, `bench.py` seat regex.
 
-## Open, in order
+## Finished after the checkpoint
 
-1. Copilot `/usage` reader returns None on the real CLI. The probe folder is
-   empty and private, so the `ready`/`answered`/trust-prompt detection in
-   `read_copilot_tui_quota` is wrong. The trust prompt text
-   ("trust the files in this folder") was a guess.
-2. Five failing tests that hard-code three seats: `test_doctor_parallel` (set
-   `cli.py` doctor `limit` to `len(LIVE_PROVIDERS)` and update the barrier and
-   contracts), `test_inventory` and `test_workflow` routing dicts (add
-   `copilot` and `agy`).
-3. New tests: both parsers with invented fixtures, both usage parsers, worker
-   argv for both providers (deny rules present, prompt file, stdin), account
-   refusal of Antigravity named profiles.
-4. Console: `console/control.py` `LEADS`, `WORKER_PROVIDERS`, the usage refresh
-   loop, and `console/modals.py` selects still list three seats.
-5. Docs: provider-contracts sections for both CLIs, README, ROADMAP "More
-   seats", TODO, CHANGELOG.
-6. Leftover sessions: each Copilot `/usage` probe may leave an empty saved
-   session; Antigravity saves conversations for headless runs.
+1. Copilot `/usage` reader: Copilot 1.0.117 draws `? help` in its status bar,
+   not `/help`, so the reader never saw the session as ready. It now accepts
+   either (`_copilot_ready`). Checked against the real CLI.
+2. The five three-seat tests. `doctor` probes every seat at once, so
+   `run_bounded` allows up to 8 calls (was 4).
+3. `tests/test_copilot_agy.py`: both reply parsers, the usage file, both
+   usage screens, the ready check, worker and live argv (deny rules, prompt
+   file, stdin), the Antigravity profile refusal, Copilot token stripping,
+   and both cleanups.
+4. Console: `LEADS`, `WORKER_PROVIDERS`, the usage refresh loop and the
+   dialogs list all five seats.
+5. Docs: provider-contracts tables and parser sections, README, ROADMAP,
+   TODO, CHANGELOG.
+6. Leftovers. Copilot saves an empty session for every `/usage` probe; the
+   reader now removes sessions whose `workspace.yaml` names exactly the probe
+   folder and whose events are all `session.*`. Antigravity saves every
+   headless run as a conversation and reports its `conversation_id`; workers
+   and live runs now delete exactly that one with
+   `agy conversations clean --yes ID` (never without a valid UUID, since
+   `clean` with no ID matches everything). `--keep-logs` keeps it. Checked
+   with one tiny real `agy` call: the conversation count did not change.
+
+## Still open
+
+- Named Antigravity sign-ins: `agy` has no known config-home variable.
+- Copilot worker sessions (`copilot -p`) are still saved; Copilot has no
+  command to delete one, and they hold real task text, so Firstchair does
+  not remove them.
+- Rotation across several real Copilot accounts has not been run.

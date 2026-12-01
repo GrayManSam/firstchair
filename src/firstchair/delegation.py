@@ -36,7 +36,7 @@ from pathlib import Path
 
 from . import cswap, outcomes
 from .accounts import CREDENTIAL_OVERRIDES, HOME_VARIABLE, account_environment, list_profiles
-from .agy_json import agy_cached_tokens, parse_agy_json, parse_agy_result
+from .agy_json import agy_cached_tokens, forget_agy_conversation, parse_agy_json, parse_agy_result
 from .claude_json import parse_claude_json
 from .copilot_jsonl import parse_copilot_jsonl
 from .copilot_jsonl import parse_usage_file as parse_copilot_usage_file
@@ -1320,6 +1320,12 @@ def launch_job(
                     argv, prompt_file if use_stdin else None, job, runtime_dir, env, stop,
                     private=choice.account.profile is not None,
                 )
+                if provider == "agy" and not keep_logs:
+                    # Antigravity saves each headless run as a conversation; drop this one.
+                    with contextlib.suppress(OSError):
+                        log = runtime_dir / "stdout.log"
+                        if log.stat().st_size <= USAGE_LOG_LIMIT:
+                            forget_agy_conversation("agy", env, log.read_bytes())
                 usage = worker_usage(job, code, runtime_dir)
                 reply = ""
                 accepted = code == 0

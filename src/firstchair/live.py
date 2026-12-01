@@ -22,7 +22,7 @@ from . import cswap
 from .accounts import CREDENTIAL_OVERRIDES, HOME_VARIABLE, account_environment, profile_home
 from .fallback import is_transient
 from .rotation import Rotation, account_key
-from .agy_json import parse_agy_json
+from .agy_json import forget_agy_conversation, parse_agy_json
 from .claude_json import parse_claude_stream_reply
 from .codex_jsonl import parse_codex_jsonl
 from .copilot_jsonl import parse_copilot_jsonl
@@ -247,6 +247,9 @@ class LiveProvider:
                     returncode, output = asyncio.run(
                         _bounded(argv, request, self.limits.output_bytes, cwd, env, timeout, timeout_error)
                     )
+                if self.provider == "agy":
+                    # Antigravity saves each headless run as a conversation; drop this one.
+                    forget_agy_conversation(argv[0], env, output)
                 if self.provider == "copilot":
                     # Token counts come from the usage file Copilot writes as it ends.
                     usage_path = Path(scratch) / "usage.json"

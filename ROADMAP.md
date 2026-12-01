@@ -40,6 +40,10 @@ gate still needs real-provider runs and recovery rehearsals.
   provider refuses.
 - A follow-up part's quoted earlier reply can no longer close its own quote
   and pose as instructions.
+- GitHub Copilot CLI 1.0.117 and Antigravity CLI 1.5.20 as seats: version
+  gates, read-only `run` adapters, delegate and conductor workers, and real
+  usage from their own `/usage` screens, each checked with one real call.
+  Antigravity has no named sign-ins yet.
 
 **Next, for the beta**
 
@@ -48,7 +52,7 @@ gate still needs real-provider runs and recovery rehearsals.
 - The Grok read worker gets the same deny rules as the live adapter.
 - A published platform, Python and provider version matrix, clean-install
   and upgrade rehearsals, and branch protection on `main`.
-- Antigravity CLI and GitHub Copilot CLI as seats (see below).
+- Named Antigravity sign-ins, once `agy` offers a config-home setting.
 
 Increment the prerelease counter for each new build in a stage. Patch releases fix defects in a stable line. Minor releases add capabilities. Document breaking changes and migration paths during 0.x, then reserve breaking public interface changes for major releases from 1.0 onward.
 
@@ -91,7 +95,7 @@ Increment the prerelease counter for each new build in a stage. Patch releases f
 | Developer experience | Task and usage views, collaboration presets, exportable reports, provider plugin API and optional MCP control interface | Contract tests pass and operators can inspect the permissions and data exposed |
 | Hardening | Wider packaging, migration tooling, performance profiling and security review | Clean installs and upgrades on each advertised platform with repeatable verification |
 | 1.0 readiness | Version stable public interfaces and publish compatibility and deprecation policy | Upgrade fixtures and compatibility tests cover every supported interface |
-| More seats | Antigravity CLI (`agy`) and GitHub Copilot CLI as full seats: version gates, read-only adapters for `run`, delegate and conductor workers, account profiles, and real usage readers so rotation and the console treat them like Codex, Claude Code and Grok. Gemini CLI is not a target: Google moved individual sign-in to Antigravity. Both CLIs have a non-interactive prompt mode and an in-session usage screen that the terminal probe used for Claude Code and Grok can read | Documented non-interactive contracts with sanitized fixtures, fail-closed handling for unknown versions, and a recorded host run per CLI |
+| More seats | Done for Copilot CLI 1.0.117 and Antigravity CLI 1.5.20, except named Antigravity sign-ins. Antigravity CLI (`agy`) and GitHub Copilot CLI as full seats: version gates, read-only adapters for `run`, delegate and conductor workers, account profiles, and real usage readers so rotation and the console treat them like Codex, Claude Code and Grok. Gemini CLI is not a target: Google moved individual sign-in to Antigravity. Both CLIs have a non-interactive prompt mode and an in-session usage screen that the terminal probe used for Claude Code and Grok can read | Documented non-interactive contracts with sanitized fixtures, fail-closed handling for unknown versions, and a recorded host run per CLI |
 
 ## Development and release lifecycle
 

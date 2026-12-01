@@ -2,7 +2,7 @@
 
 ## Live read-only adapters
 
-`firstchair run --provider codex|claude|grok` uses the commands below. The
+`firstchair run --provider codex|claude|grok|copilot|agy` uses the commands below. The
 controller checks `--version` first and accepts only a verified version or
 one inside the compatible range in `src/firstchair/versions.py`.
 
@@ -11,15 +11,33 @@ one inside the compatible range in `src/firstchair/versions.py`.
 | Codex CLI | 0.170.0, 0.171.0 | `codex --ask-for-approval never exec --ephemeral --sandbox read-only --skip-git-repo-check --color never --config mcp_servers={} --json -` | stdin |
 | Claude Code | 2.1.328, 2.1.329 | `claude -p --output-format json --no-session-persistence --setting-sources "" --strict-mcp-config --mcp-config '{"mcpServers":{}}' --tools TOOLS --permission-mode dontAsk` | stdin |
 | Grok Build | 1.0.77 | `grok --no-auto-update --prompt-file FILE --output-format streaming-json --no-subagents --disable-web-search --sandbox workspace --permission-mode dontAsk --tools TOOLS --deny mcp__* --deny Edit --deny Write --deny Bash --deny WebFetch` | file |
+| GitHub Copilot CLI | 1.0.117 | `copilot -p "…instructions are in the file FILE…" --output-format json --no-auto-update --no-color --disable-builtin-mcps --no-ask-user --disallow-temp-dir --add-dir DIR --usage-output-file DIR/usage.json --deny-tool shell --deny-tool write --deny-tool url --deny-tool memory` | file (`-p` ignores stdin) |
+| Antigravity CLI | 1.5.20 | `agy --output-format json --disable-slash-commands --settings '{"permissions":{"allow":[],"deny":["command(*)","write_file(/)","read_url(*)","execute_url(*)","mcp(*)"]}}'` | stdin |
 
 `TOOLS` is empty without `--workspace`. With a workspace it is
 `Read,Grep,Glob` for Claude Code and `read_file,list_dir,grep` for Grok
 Build. The working directory is the workspace, or an empty temporary
 directory. The child environment is the controller allowlist plus `HOME`,
 `USER`, XDG directories, proxy and CA variables and the provider's own home
-variable (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GROK_HOME`). Credential
-variables such as `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and `XAI_API_KEY`
-are removed.
+variable (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `COPILOT_HOME`).
+Credential variables such as `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+`XAI_API_KEY`, `GH_TOKEN`, `GITHUB_TOKEN`, `COPILOT_GITHUB_TOKEN`,
+`GEMINI_API_KEY` and `GOOGLE_API_KEY` are removed.
+
+**Antigravity acts without asking in headless runs.** On 1.5.20 an `agy`
+run with an empty `permissions.allow` list still ran `ls` and created a
+file, and it inherits whatever the user's own `settings.json` pre-approves
+(on the development host that included `gh`). Only explicit deny rules
+stopped both actions, so every Firstchair `agy` command passes them through
+`--settings`, which applies for that run only. Anyone scripting `agy`
+elsewhere must add deny rules too: an empty allow list is not safe.
+
+Antigravity saves every headless run as a conversation and reports its
+`conversation_id`. After each run Firstchair deletes exactly that one with
+`agy conversations clean --yes ID`, and only when the ID is a well-formed
+UUID, since `clean` with no ID matches every saved conversation.
+Copilot's `-p` run keeps its session too; Copilot has no command to delete
+one.
 
 Host findings on 2026-11-20 (Fedora 43):
 
@@ -61,6 +79,8 @@ to counted usage.
 | Claude Code | 2.1.332 | `claude --setting-sources "" --strict-mcp-config --mcp-config '{"mcpServers":{}}'` in a pseudo-terminal in `$XDG_STATE_HOME/firstchair/claude-usage-probe` (one empty folder; its trust prompt is accepted once), then `/usage` | `Current session … N% used Resets 8:50pm (ZONE)` and `Current week (all models) … N% used Resets Dec 5, 7pm (ZONE)`. Per-model weekly windows are left out. Anything else fails closed |
 | Claude Code (no pseudo-terminal) | 2.1.330 | `claude -p FIXED_PROMPT --tools "" --setting-sources "" --no-session-persistence --strict-mcp-config --mcp-config '{"mcpServers":{}}' --output-format stream-json --verbose` | The last `rate_limit_event`: `rate_limit_info.status` and each `unifiedWindows` entry's `utilization` and `resetsAt`. A `result` with `api_error_status` 429 is a refusal |
 | Grok Build | 1.0.77 | `grok --no-auto-update --no-alt-screen --minimal --disable-web-search --no-subagents` in a pseudo-terminal (`src/firstchair/tty_probe.py`) in an empty temporary folder, then `/usage` typed into the session | `Weekly limit: N%` and `Next reset: Month D, HH:MM` (local time), or the full panel's `Weekly limit (PLAN)` / `N%` / `Resets:`. Also 5-hour, daily, hourly and monthly windows. Anything else fails closed |
+| GitHub Copilot CLI | 1.0.117 | `copilot --no-auto-update --no-color --disable-builtin-mcps` in a pseudo-terminal in `$XDG_STATE_HOME/firstchair/copilot-usage-probe`, then `/usage` | The `Plan`, `Session` and `Weekly` rows: `N% used • resets in N days` (Plan is 30 days, Weekly 7). The account name on the same screen is not read. Anything else fails closed |
+| Antigravity CLI | 1.5.20 | `agy` in a pseudo-terminal in `$XDG_STATE_HOME/firstchair/agy-usage-probe`, then `/usage` | Each `… MODELS` group's `Weekly Limit Remaining … N%`, as used = 100 − N. The group holding the model in the status bar counts, otherwise the most used one. The account email on the same screen is not read. Anything else fails closed |
 
 The Codex shape matches the schema from `codex app-server generate-json-schema`,
 which marks the app server experimental. The Claude event was observed on
@@ -90,6 +110,14 @@ for the probe's temporary folder. The reader removes that one folder,
 on Grok Build 1.0.77 (SuperGrok, Linux) on 2026-11-30 against `/usage` typed
 by hand. The reader is POSIX only.
 
+Copilot and Antigravity are read the same way: no prompt is sent. Copilot
+1.0.117 draws `? help` in its status bar (older builds drew `/help`), and the
+reader waits for either beside the `❯` prompt. Copilot saves an empty
+session for each probe under `$COPILOT_HOME/session-state/<id>/`. The reader
+then removes only sessions whose `workspace.yaml` names exactly the probe
+folder and whose events are all `session.*` bookkeeping, so no conversation
+is touched. Both were checked against the real CLIs on 2026-12-01.
+
 ## Maintainer delegation workers
 
 `firstchair delegate` and `firstchair conduct` launch worker CLIs in a git
@@ -104,6 +132,8 @@ exit of 0 with a rejected envelope is a failed part.
 | Codex CLI | The existing delegate command: `exec --ephemeral`, `read-only` or `workspace-write`. |
 | Claude Code | `claude --restricted -p --output-format json --no-session-persistence --setting-sources "" --strict-mcp-config --mcp-config '{"mcpServers":{}}' --tools TOOLS --permission-mode MODE --permission-prompts none` |
 | Grok Build | The existing delegate command, including `--no-subagents`. Seat `self` starts another Grok process. That process does not start its own subagents. |
+| GitHub Copilot CLI | The live command above with `--allow-tool write` instead of `--deny-tool write` for a write part, plus `--model` and `--reasoning-effort`. Deny rules win over every allow, and in `-p` a tool request no rule allows is denied. |
+| Antigravity CLI | The live command above. A write part drops `write_file(/)` from the deny list and keeps the rest. `--model` and `--effort` pass through. |
 
 `TOOLS` is `Read,Grep,Glob` for a read part. A write part uses
 `Read,Grep,Glob,Edit,Write`. `MODE` is `dontAsk` for a read part and
@@ -229,6 +259,42 @@ Invented success stream.
 {"type":"text","data":"Invented "}
 {"type":"text","data":"reply"}
 {"type":"end","stopReason":"end_turn","usage":{"input_tokens":10,"output_tokens":3}}
+```
+
+### GitHub Copilot CLI 1.0.117
+
+`--output-format json` prints one JSON object per line, each with a string
+`type`. The reply is the `content` of the last `assistant.message` whose
+`toolRequests` is empty, and that event's `model` is the model used. A
+single `result` event must come last with `exitCode: 0`. An `error` or
+`session.error` event fails the turn. Token counts are not in the stream:
+`--usage-output-file` writes `modelMetrics.<model>.usage` with
+`inputTokens` (cache reads and writes included), `outputTokens` and
+`cacheReadTokens`, summed over every model. A missing or malformed file is
+unknown usage, never a failed reply.
+
+Invented success stream.
+
+```jsonl
+{"type":"assistant.message","data":{"content":"Looking.","toolRequests":[{"name":"view"}],"model":"fixture-model"}}
+{"type":"assistant.message","data":{"content":"Invented reply","toolRequests":[],"model":"fixture-model"}}
+{"type":"result","exitCode":0}
+```
+
+### Antigravity CLI 1.5.20
+
+With the prompt on stdin, `--output-format json` prints one object.
+`status` must be `SUCCESS` and `response` a nonblank string. `usage` holds
+`input_tokens` (cache reads included), `output_tokens`,
+`cache_read_tokens`, `thinking_tokens` and `total_tokens`. No model is
+named, so runs record the model as unknown. Do not pass `-p` or `--print`:
+`--print` takes a value and swallows the next flag. `--mode plan` is wrong
+for workers (it echoed the prompt and took 81 s).
+
+Invented result.
+
+```json
+{"conversation_id":"00000000-0000-4000-8000-000000000000","status":"SUCCESS","response":"Invented reply","usage":{"input_tokens":10,"output_tokens":3,"cache_read_tokens":0}}
 ```
 
 ## Claude Swap bridge

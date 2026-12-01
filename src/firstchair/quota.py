@@ -559,6 +559,44 @@ def probe_folder(name: str) -> str:
     return str(folder)
 
 
+def _forget_copilot_probe_sessions(env: dict[str, str], folder: str) -> None:
+    """Remove the empty sessions Copilot saved for the usage probe's own folder.
+
+    Copilot keeps each session in ``$COPILOT_HOME/session-state/<id>/`` and has
+    no command to delete one. A session is removed only when its
+    ``workspace.yaml`` names exactly the probe folder and every event in it is
+    session bookkeeping (``session.*``), so no conversation is ever removed.
+    """
+    import shutil
+    from pathlib import Path
+
+    if Path(folder).name != COPILOT_PROBE_FOLDER:
+        return
+    home = Path(env.get("COPILOT_HOME") or Path(env.get("HOME", str(Path.home()))) / ".copilot")
+    sessions = home / "session-state"
+    if not sessions.is_dir() or sessions.is_symlink():
+        return
+    wanted = {f"cwd: {spelling}" for spelling in (folder, os.path.realpath(folder))}
+    for session in sessions.iterdir():
+        try:
+            if session.is_symlink() or not session.is_dir():
+                continue
+            lines = (session / "workspace.yaml").read_text(encoding="utf-8").splitlines()
+            if not wanted & {line.strip() for line in lines}:
+                continue
+            log = session / "events.jsonl"
+            events = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+            if all(str(json.loads(line).get("type", "")).startswith("session.") for line in events if line.strip()):
+                shutil.rmtree(session, ignore_errors=True)
+        except (OSError, ValueError, AttributeError):
+            continue
+
+
+def _copilot_ready(screen: str) -> bool:
+    """The prompt is drawn with the status bar under it ("/help" or "? help", by version)."""
+    return "❯" in screen and ("/help" in screen or "? help" in screen)
+
+
 def read_copilot_tui_quota(executable: str, env: dict[str, str], *, timeout: float = 45.0) -> Quota:
     """Open Copilot's session in a pseudo-terminal, ask /usage, and close it. No prompt is sent.
 
@@ -573,11 +611,12 @@ def read_copilot_tui_quota(executable: str, env: dict[str, str], *, timeout: flo
     try:
         screen = ask(
             (executable, *_COPILOT_TUI_ARGS), env, "/usage",
-            ready=lambda text: "/help" in text and "❯" in text,
+            ready=_copilot_ready,
             answered=answered,
             timeout=timeout,
             cwd=probe_folder(COPILOT_PROBE_FOLDER),
             respond=(("trust the files in this folder", (b"\r",)),),
+            after=lambda folder: _forget_copilot_probe_sessions(env, folder),
         )
     except ProbeError:
         raise ValueError("invalid quota") from None

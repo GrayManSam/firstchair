@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- GitHub Copilot CLI 1.0.117 and Antigravity CLI 1.5.20 join as seats
+  `copilot` and `agy`: `firstchair run --provider`, delegate and conductor
+  workers, leads, `doctor`, `auth check`, the console, and real usage read
+  from each CLI's own `/usage` screen with no prompt sent. Copilot workers
+  are denied shell, URLs and memory (and writes for read work). Antigravity
+  workers carry explicit deny rules, because a headless `agy` run acts
+  without asking even with an empty allow list. Copilot supports named
+  sign-ins; Antigravity uses its default sign-in only.
+- Antigravity's saved conversation for each run, and Copilot's empty
+  session for each usage probe, are removed afterwards.
+- `run_bounded` now allows up to 8 calls at once, so `doctor` probes all
+  five seats together.
 - Firstchair now measures its workers. Every delegate job and conductor
   part appends an outcome to `.firstchair/ledger/outcomes.jsonl`: provider,
   CLI version, requested and (for Claude Code) actual model, effort, prompt

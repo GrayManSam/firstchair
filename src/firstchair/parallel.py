@@ -7,13 +7,13 @@ from typing import TypeVar
 T = TypeVar("T")
 
 _MIN_LIMIT = 1
-_MAX_LIMIT = 4
+_MAX_LIMIT = 8
 
 
 def run_bounded(calls: Sequence[Callable[[], T]], *, limit: int) -> list[T]:
     """Run callables with at most `limit` in flight. Return results in input order.
 
-    `limit` must be an int from 1 through 4. Booleans are rejected. `calls` may
+    `limit` must be an int from 1 through 8. Booleans are rejected. `calls` may
     be empty; that returns []. Each callable is invoked once, with no arguments,
     from a worker thread. Calls run in waves of at most `limit`. When one
     raises, no later wave is started. Calls already in that wave finish. The
@@ -21,7 +21,7 @@ def run_bounded(calls: Sequence[Callable[[], T]], *, limit: int) -> list[T]:
     this function returns or raises.
     """
     if type(limit) is not int or not _MIN_LIMIT <= limit <= _MAX_LIMIT:
-        raise ValueError("limit must be an int from 1 through 4")
+        raise ValueError("limit must be an int from 1 through 8")
     pending = tuple(calls)
     if not pending:
         return []

@@ -25,7 +25,7 @@ class DoctorParallelTests(unittest.TestCase):
         return payload
 
     def test_probes_overlap_and_keep_provider_fields(self):
-        barrier = threading.Barrier(3, timeout=3)
+        barrier = threading.Barrier(5, timeout=3)
         current = 0
         peak = 0
         lock = threading.Lock()
@@ -33,6 +33,8 @@ class DoctorParallelTests(unittest.TestCase):
             "codex": "verified",
             "claude": "compatible",
             "grok": "unsupported_provider_version",
+            "copilot": "verified",
+            "agy": "verified",
         }
 
         def fake_readiness(name: str) -> dict[str, object]:
@@ -51,14 +53,14 @@ class DoctorParallelTests(unittest.TestCase):
                 patch("firstchair.cli.readiness", side_effect=fake_readiness) as readiness:
             payload = self._doctor("doctor")
 
-        self.assertEqual(peak, 3)
+        self.assertEqual(peak, 5)
         self.assertCountEqual(
             [call.args[0] for call in readiness.call_args_list],
-            ["codex", "claude", "grok"],
+            ["codex", "claude", "grok", "copilot", "agy"],
         )
         providers = payload["providers"]
         self.assertIsInstance(providers, dict)
-        self.assertEqual(list(providers), ["codex", "claude", "grok", "synthetic"])
+        self.assertEqual(list(providers), ["codex", "claude", "grok", "copilot", "agy", "synthetic"])
         self.assertEqual(providers["synthetic"]["readiness"], "ready")
         self.assertIs(providers["synthetic"]["enabled"], True)
         self.assertNotIn("contract", providers["synthetic"])
@@ -82,16 +84,16 @@ class DoctorParallelTests(unittest.TestCase):
         bounded.assert_not_called()
         providers = payload["providers"]
         self.assertIsInstance(providers, dict)
-        for name in ("codex", "claude", "grok"):
+        for name in ("codex", "claude", "grok", "copilot", "agy"):
             self.assertNotIn("version", providers[name])
             self.assertNotIn("contract", providers[name])
             self.assertIs(providers[name]["enabled"], False)
 
-    def test_doctor_calls_run_bounded_with_three_probes(self):
+    def test_doctor_calls_run_bounded_with_every_probe(self):
         def one_wave(calls, *, limit):
-            if limit != 3 or len(calls) != 3 or not all(callable(item) for item in calls):
+            if limit != 5 or len(calls) != 5 or not all(callable(item) for item in calls):
                 raise AssertionError(
-                    f"expected limit=3 and three callables, got limit={limit!r} count={len(calls)}"
+                    f"expected limit=5 and five callables, got limit={limit!r} count={len(calls)}"
                 )
             return [item() for item in calls]
 
@@ -101,11 +103,11 @@ class DoctorParallelTests(unittest.TestCase):
 
         bounded.assert_called_once()
         calls, kwargs = bounded.call_args
-        self.assertEqual(kwargs["limit"], 3)
-        self.assertEqual(len(calls[0]), 3)
+        self.assertEqual(kwargs["limit"], 5)
+        self.assertEqual(len(calls[0]), 5)
         providers = payload["providers"]
         self.assertIsInstance(providers, dict)
-        for name in ("codex", "claude", "grok"):
+        for name in ("codex", "claude", "grok", "copilot", "agy"):
             self.assertEqual(providers[name]["version"], "1.2.3")
             self.assertEqual(providers[name]["contract"], "verified")
             self.assertEqual(providers[name]["readiness"], "ready")

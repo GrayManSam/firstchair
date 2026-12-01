@@ -27,8 +27,8 @@ from .engine import Job, Score
 
 # One lead-session ID for everything this console process starts.
 SESSION = "console-" + secrets.token_hex(4)
-LEADS = ("claude", "codex", "grok")
-WORKER_PROVIDERS = ("codex", "claude", "grok")
+LEADS = ("claude", "codex", "grok", "copilot", "agy")
+WORKER_PROVIDERS = ("codex", "claude", "grok", "copilot", "agy")
 
 
 class ControlError(Exception):
@@ -325,7 +325,7 @@ def refresh_free_usage() -> list[str]:
     from ..quota import PROBE_COSTS_USAGE, read_quota
 
     targets: list[tuple[str, str | None]] = [(p["provider"], p["profile"]) for p in list_profiles()]
-    for provider in ("codex", "grok", "claude"):
+    for provider in WORKER_PROVIDERS:
         if shutil.which(provider):
             targets.append((provider, None))
     readings = {}

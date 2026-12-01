@@ -228,7 +228,7 @@ def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
 
                 probed = run_bounded(
                     [partial(probe, name, providers[name]["readiness"]) for name in LIVE_PROVIDERS],
-                    limit=3,
+                    limit=len(LIVE_PROVIDERS),
                 )
                 for name, fields in zip(LIVE_PROVIDERS, probed, strict=True):
                     providers[name].update(fields)

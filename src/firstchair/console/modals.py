@@ -12,6 +12,8 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, Input, Label, Select, Static, TextArea
 
+from .control import LEADS, WORKER_PROVIDERS
+
 CSS = """
 ConfirmModal, TextModal, ScoreForm, WorkerForm { align: center middle; background: $background 60%; }
 
@@ -135,7 +137,7 @@ class ScoreForm(ModalScreen["ScoreRequest | None"]):
         self._defaults = defaults
 
     def compose(self) -> ComposeResult:
-        lead = self._defaults.get("lead") if self._defaults.get("lead") in ("claude", "codex", "grok") else "claude"
+        lead = self._defaults.get("lead") if self._defaults.get("lead") in LEADS else "claude"
         with Vertical(classes="modal-box"):
             yield Label("Start a score", classes="modal-title")
             yield Static(
@@ -150,7 +152,7 @@ class ScoreForm(ModalScreen["ScoreRequest | None"]):
             yield Label("score name (also the board's folder)", classes="field-label")
             yield Input(placeholder="night-review", id="name")
             yield Label("lead seat", classes="field-label")
-            yield Select([(n, n) for n in ("claude", "codex", "grok")], value=lead, allow_blank=False, id="lead")
+            yield Select([(n, n) for n in LEADS], value=lead, allow_blank=False, id="lead")
             yield Label("parts at once (1-4, blank uses the score's limit)", classes="field-label")
             yield Input(placeholder="1", id="limit", type="integer")
             yield Checkbox("pick each part's account from real usage (--rotate-accounts)", id="rotate")
@@ -229,7 +231,7 @@ class WorkerForm(ModalScreen["WorkerRequest | None"]):
             yield Label("project", classes="field-label")
             yield _project_select(self._projects, "project")
             yield Label("worker", classes="field-label")
-            yield Select([(n, n) for n in ("codex", "claude", "grok")], value="codex", allow_blank=False, id="provider")
+            yield Select([(n, n) for n in WORKER_PROVIDERS], value="codex", allow_blank=False, id="provider")
             yield Label("mode", classes="field-label")
             yield Select([("read: investigate, change nothing", "read"), ("write: edit on a branch", "write")],
                          value="read", allow_blank=False, id="mode")
