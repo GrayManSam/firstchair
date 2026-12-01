@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A [support page](docs/support.md) lists platforms, Python versions and
+  verified provider CLI versions, with the evidence for each and the
+  features that need POSIX.
+- Verified Codex 0.172.0, Claude Code 2.1.333 and 2.1.334, and Antigravity
+  1.5.21 after real runs on Linux: `firstchair run`, read and write
+  workers, scores with cancel and resume, and usage readings. `doctor` now
+  reports every installed CLI on the development host as `verified`.
 - The console shows the `firstchair stats` report: press `o`, pick "How
   each provider did" from the menu, or run `fchair stats`. Each group of
   provider, model, effort and kind shows its runs, judged runs, completion,

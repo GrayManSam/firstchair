@@ -55,6 +55,10 @@ firstchair doctor
 whether Firstchair has verified it, considers it compatible, or refuses it.
 An unsupported version is refused, never guessed at.
 
+Firstchair runs on Linux and macOS. Windows isn't supported. The
+[support page](docs/support.md) lists the verified version of each
+assistant and the evidence behind it.
+
 Leave off `[tui]` if you don't want the console. Every other command works
 without it.
 
@@ -369,7 +373,8 @@ sign-in. CI runs Python 3.12–3.14 on Ubuntu and 3.12 on macOS. Read
 [CONTRIBUTING.md](CONTRIBUTING.md) first. The [roadmap](ROADMAP.md) and
 [to-do list](TODO.md) show what's next, and the [changelog](CHANGELOG.md)
 shows what changed. [Provider contracts](docs/provider-contracts.md) list
-the exact commands each adapter runs.
+the exact commands each adapter runs, and [support](docs/support.md) lists
+platforms, Python versions and verified CLI versions.
 
 Firstchair was called TriadMux. The `triadmux` command still works for one
 more release.
