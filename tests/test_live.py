@@ -13,7 +13,7 @@ import argparse
 
 from firstchair.accounts import account_environment
 from firstchair.cli import _fallback_seat, _print_text, _resume_session, main
-from firstchair.live import LiveSession, build_command, live_environment
+from firstchair.live import GROK_READ_DENY, GROK_READ_TOOLS, LiveSession, build_command, live_environment
 from firstchair.provider import ProviderError
 from firstchair.usage import Reply, Usage
 
@@ -118,10 +118,12 @@ class LivePolicyTests(unittest.TestCase):
             with self.subTest(workspace=directory):
                 argv, use_stdin = build_command("grok", directory, prompt_file)
                 self.assertFalse(use_stdin)
-                denied = tuple(zip(argv, argv[1:]))
-                self.assertIn(("--deny", "mcp__*"), denied)
-                self.assertIn(("--deny", "Bash"), denied)
-                self.assertIn(("--deny", "run_terminal_command"), denied)
+                denied = [argv[index + 1] for index, flag in enumerate(argv) if flag == "--deny"]
+                self.assertEqual(tuple(denied), GROK_READ_DENY)
+                self.assertEqual(
+                    argv[argv.index("--tools") + 1],
+                    GROK_READ_TOOLS if directory is not None else "",
+                )
                 self.assertEqual(argv[argv.index("--permission-mode") + 1], "dontAsk")
                 self.assertEqual(argv[argv.index("--prompt-file") + 1], str(prompt_file))
 

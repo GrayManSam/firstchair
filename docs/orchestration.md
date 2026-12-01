@@ -56,10 +56,12 @@ and seat `self` under a Grok lead, in `delegate run` and in every `conduct`
 command. `auto` never selects Grok for a write task. Pass
 `--allow-grok-write` to accept the exposure for one invocation.
 
-A Grok read worker uses the same permission mode with its two edit tools
-removed. It can still run terminal commands and reach the network. The
-installed Grok CLI was not re-run for this change, and the read command is
-unchanged.
+A Grok read worker uses `--permission-mode dontAsk`, `--disable-web-search`,
+the tools `read_file,list_dir,grep`, and the same `--deny` rules as
+`firstchair run --provider grok`: `mcp__*`, `Edit`, `Write`, `Bash`,
+`run_terminal_command` and `WebFetch`. Its output format stays `json`.
+Those flags were checked against `grok --help` on Grok Build 1.0.77. No
+prompt was sent. A write worker is unchanged.
 
 Use `firstchair delegate run auto --lead codex --dry-run` to preview worker
 selection and timeout without starting a worker or creating a worktree.
@@ -230,7 +232,8 @@ requires POSIX file locks.
 
 The board has no task text, so pass the score file again. Its parts must
 match the saved names, seats, modes, and `after` names in order. The lead
-comes from the board. Task text is not compared.
+comes from the board. Task text is not compared. The limit is `--limit`,
+else the score's `"limit"`, else the limit saved on the board.
 
 - A completed part is not run again, with one exception below.
 - A read part that did not complete runs again. Its leftover worktree and
@@ -481,7 +484,14 @@ as `codex` for the default sign-in or `codex:NAME` for a named one. When
 every account of the provider is full or resting, nothing starts.
 
 A completed worker is counted against its account in the ledger. A failed
-worker is not, because the dispatcher does not know why it failed. Parts
+worker's summary and board row carry a `failure` code: `rate_limited`,
+`authorization_failed`, `provider_exit` or `malformed_response`. The
+provider's own message is not kept. Codex and Claude Code refusals are
+recognized from their output. Other seats report `provider_exit`. A
+`rate_limited` or `authorization_failed` worker puts its account in a rest,
+with or without `--rotate-accounts`, so the next rotated run passes it
+over. `firstchair auth login` for that account ends the rest. Other
+failures are not counted. Parts
 that run at the same time can pick the same account. `--rotate-accounts`
 cannot be combined with `--profile`.
 

@@ -147,6 +147,20 @@ class OutOfUsageTests(unittest.TestCase):
         self.assertEqual(self._run({"type": "turn.failed", "error": {"message": "You've hit your usage limit."}},
                                    code=0), "rate_limited")
 
+    def test_a_refused_sign_in_is_an_authorization_failure(self):
+        # Shaped like Codex 0.172.0 with a home folder that has no sign-in.
+        message = "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header"
+        code = self._run({"type": "turn.started"},
+                         {"type": "error", "message": "Reconnecting... 1/5 (" + message + ")"},
+                         {"type": "error", "message": message},
+                         {"type": "turn.failed", "error": {"message": message}})
+        self.assertEqual(code, "authorization_failed")
+        self.assertEqual(self._run({"type": "turn.failed", "error": {"message": "unexpected status 403 Forbidden"}}),
+                         "authorization_failed")
+        # A retry that mentions 401 and then recovers is not a refused sign-in.
+        self.assertEqual(self._run({"type": "error", "message": "Reconnecting... 1/5 (401 Unauthorized)"},
+                                   {"type": "turn.failed", "error": {"message": "boom"}}), "provider_exit")
+
     def test_other_failures_keep_their_codes(self):
         self.assertEqual(self._run({"type": "turn.failed", "error": {"message": "boom"}}), "provider_exit")
         self.assertEqual(self._run({"type": "turn.failed", "error": {"message": "boom"}}, code=0),

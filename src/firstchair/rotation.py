@@ -150,6 +150,16 @@ def read_ledger(path: Path) -> dict[str, dict[str, object]]:
     return accounts
 
 
+def rests(error: str) -> bool:
+    """True when a failure should keep rotation off the account for a while.
+
+    Running out of usage passes with time. A refused sign-in does not, but a
+    rest stops rotation from sending every stage to it until someone signs in
+    again, which clears the rest.
+    """
+    return is_transient(error) or error == "authorization_failed"
+
+
 def record(
     path: Path, key: str, policy: Policy, *, now: float,
     usage: Usage | None = None, error: str | None = None,
@@ -160,7 +170,7 @@ def record(
         entry = accounts.setdefault(key, {"events": [], "cooldown_until": None, "last_error": None})
         events = [event for event in entry["events"] if event[0] > now - policy.window_seconds]  # type: ignore[union-attr]
         if error is not None:
-            if is_transient(error):
+            if rests(error):
                 entry["cooldown_until"] = now + policy.cooldown_seconds
                 entry["last_error"] = error
         else:

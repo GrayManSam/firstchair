@@ -10,7 +10,7 @@ one inside the compatible range in `src/firstchair/versions.py`.
 | --- | --- | --- | --- |
 | Codex CLI | 0.170.0, 0.171.0 | `codex --ask-for-approval never exec --ephemeral --sandbox read-only --skip-git-repo-check --color never --config mcp_servers={} --config features.plugins=false --config features.apps=false --json -` | stdin |
 | Claude Code | 2.1.328, 2.1.329 | `claude -p --output-format json --no-session-persistence --setting-sources "" --strict-mcp-config --mcp-config '{"mcpServers":{}}' --tools TOOLS --permission-mode dontAsk` | stdin |
-| Grok Build | 1.0.77 | `grok --no-auto-update --prompt-file FILE --output-format streaming-json --no-subagents --disable-web-search --sandbox workspace --permission-mode dontAsk --tools TOOLS --deny mcp__* --deny Edit --deny Write --deny Bash --deny WebFetch` | file |
+| Grok Build | 1.0.77 | `grok --no-auto-update --prompt-file FILE --output-format streaming-json --no-subagents --disable-web-search --sandbox workspace --permission-mode dontAsk --tools TOOLS --deny mcp__* --deny Edit --deny Write --deny Bash --deny run_terminal_command --deny WebFetch` | file |
 | GitHub Copilot CLI | 1.0.117 | `copilot -p "…instructions are in the file FILE…" --output-format json --no-auto-update --no-color --disable-builtin-mcps --no-ask-user --disallow-temp-dir --add-dir DIR --usage-output-file DIR/usage.json --deny-tool shell --deny-tool write --deny-tool url --deny-tool memory` | file (`-p` ignores stdin) |
 | Antigravity CLI | 1.5.20 | `agy --output-format json --disable-slash-commands --settings '{"permissions":{"allow":[],"deny":["command(*)","write_file(/)","read_url(*)","execute_url(*)","mcp(*)"]}}'` | stdin |
 
@@ -136,7 +136,7 @@ exit of 0 with a rejected envelope is a failed part.
 | --- | --- |
 | Codex CLI | The existing delegate command: `exec --ephemeral`, `read-only` or `workspace-write`. |
 | Claude Code | `claude --restricted -p --output-format json --no-session-persistence --setting-sources "" --strict-mcp-config --mcp-config '{"mcpServers":{}}' --tools TOOLS --permission-mode MODE --permission-prompts none` |
-| Grok Build | The existing delegate command, including `--no-subagents`. Seat `self` starts another Grok process. That process does not start its own subagents. |
+| Grok Build | A read worker uses the live deny list above, with `--output-format json`, `--permission-mode dontAsk`, `--disable-web-search` and tools `read_file,list_dir,grep`. A write worker stays `--permission-mode bypassPermissions` with no `--deny` rules, which is why it needs `--allow-grok-write`. Both pass `--no-subagents`. Seat `self` starts another Grok process. That process does not start its own subagents. |
 | GitHub Copilot CLI | The live command above with `--allow-tool write` instead of `--deny-tool write` for a write part, plus `--model` and `--reasoning-effort`. Deny rules win over every allow, and in `-p` a tool request no rule allows is denied. |
 | Antigravity CLI | The live command above. A write part drops `write_file(/)` from the deny list and keeps the rest. `--model` and `--effort` pass through. |
 

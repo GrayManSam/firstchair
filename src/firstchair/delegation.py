@@ -35,17 +35,17 @@ from datetime import datetime
 from pathlib import Path
 
 from . import cswap, outcomes
-from .accounts import CREDENTIAL_OVERRIDES, HOME_VARIABLE, account_environment, list_profiles
+from .accounts import CREDENTIAL_OVERRIDES, HOME_VARIABLE, account_environment, claude_failure, list_profiles
 from .agy_json import agy_cached_tokens, forget_agy_conversation, parse_agy_json, parse_agy_result
 from .claude_json import parse_claude_json
 from .copilot_jsonl import forget_sessions as forget_copilot_sessions
 from .copilot_jsonl import parse_copilot_jsonl
 from .copilot_jsonl import parse_usage_file as parse_copilot_usage_file
-from .codex_jsonl import CodexUsage, parse_codex_jsonl
+from .codex_jsonl import CodexUsage, codex_failure, parse_codex_jsonl
 from .provider import ProviderError
 from .quota import read_quota
 from .redaction import _is_secret_name, redact_record
-from .rotation import Policy, Rotation, account_key, ledger_path, record
+from .rotation import Policy, Rotation, account_key, ledger_path, record, rests
 from .sessions import SESSION_ENV, require_owner, resolve_session
 from .usage import parse_usage
 from .versions import check_version, read_version
@@ -106,6 +106,8 @@ AGY_DENY = {
 }
 REPLY_LIMIT = 20_000
 USAGE_LOG_LIMIT = 2 * 1024 * 1024
+# The causes a summary can give for a rejected worker.
+WORKER_FAILURES = ("rate_limited", "authorization_failed", "provider_exit", "malformed_response")
 # Delegation logs and run records never travel into a worker's worktree.
 STATE_EXCLUDES = (":(exclude).firstchair", ":(exclude).triadmux")
 # Handles to the lead's own agents and data that carry no secret-looking name.
@@ -476,15 +478,26 @@ def build_command(job: Job, prompt_file: Path, reply_file: Path) -> tuple[list[s
         raise DelegateError(f"unknown worker {job.provider}")
     # Grok's read-only sandbox needs bubblewrap, which cannot start on every host.
     # The Landlock workspace profile limits writes to the disposable worktree,
-    # temp dirs and ~/.grok. Read tasks also lose the edit tools.
-    argv = [
-        "grok", "--no-auto-update", "--prompt-file", str(prompt_file),
-        "--cwd", str(job.worktree), "--sandbox", "workspace",
-        "--permission-mode", "bypassPermissions", "--output-format", "json",
-        "--no-subagents",
-    ]
+    # temp dirs and ~/.grok. A read worker also gets the live adapter's deny
+    # rules. A write worker keeps bypassPermissions, which is why it needs
+    # --allow-grok-write.
+    from .live import GROK_READ_DENY, GROK_READ_TOOLS
     if job.mode == "read":
-        argv += ["--disallowed-tools", "write,search_replace"]
+        argv = [
+            "grok", "--no-auto-update", "--prompt-file", str(prompt_file),
+            "--cwd", str(job.worktree), "--sandbox", "workspace",
+            "--permission-mode", "dontAsk", "--output-format", "json",
+            "--no-subagents", "--disable-web-search", "--tools", GROK_READ_TOOLS,
+        ]
+        for rule in GROK_READ_DENY:
+            argv += ["--deny", rule]
+    else:
+        argv = [
+            "grok", "--no-auto-update", "--prompt-file", str(prompt_file),
+            "--cwd", str(job.worktree), "--sandbox", "workspace",
+            "--permission-mode", "bypassPermissions", "--output-format", "json",
+            "--no-subagents",
+        ]
     if job.model:
         argv += ["--model", job.model]
     if job.effort:
@@ -662,6 +675,22 @@ def read_structured_reply(job: Job, runtime_dir: Path) -> tuple[str, CodexUsage,
         # Both count cached input inside input_tokens, as Codex does.
         cache = {"cached_input_tokens": min(cached, usage.input_tokens), "total_input_tokens": usage.input_tokens}
     return parsed.text, usage, parsed.model, cache
+
+
+def worker_failure(provider: str, returncode: int | None, runtime_dir: Path) -> str:
+    """A rejected worker's cause as a code. The provider's own message is never kept."""
+    if returncode == 0:
+        return "malformed_response"
+    try:
+        with (runtime_dir / "stdout.log").open("rb") as stream:
+            output = stream.read(USAGE_LOG_LIMIT)
+    except OSError:
+        return "provider_exit"
+    if provider == "codex":
+        return codex_failure(output)
+    if provider == "claude":
+        return claude_failure(output.decode("utf-8", errors="replace"))
+    return "provider_exit"
 
 
 def worker_usage(job: Job, returncode: int | None, runtime_dir: Path) -> CodexUsage:
@@ -1329,6 +1358,7 @@ def launch_job(
     carried: list[str] = []
     accepted = False
     stderr_tail = ""
+    failure: str | None = None
     worker_base = ""
     prepared: dict[str, object] | None = None
     cache: dict[str, int] = {}
@@ -1414,6 +1444,8 @@ def launch_job(
                     reply = extract_reply(job, reply_file, runtime_dir)
                 if accepted:
                     cache = structured if structured is not None else cache_split(job, usage, runtime_dir)
+                if not accepted and code is not None:
+                    failure = worker_failure(provider, code, runtime_dir)
                 if not accepted:
                     # The logs go with the temporary directory. Keep the end for diagnosis.
                     with contextlib.suppress(OSError):
@@ -1486,8 +1518,17 @@ def launch_job(
         summary["account"] = account_key(provider, choice.account.profile)
         summary["account_candidates"] = choice.candidates
         if status == "completed":
-            # Count the work against the account. A failed worker's cause is not known.
             choice.rotation.observe(choice.account, usage, None)
+        elif failure is not None and rests(failure):
+            # Out of usage or signed out. A rest keeps rotation off the account for a while.
+            choice.rotation.observe(choice.account, None, failure)
+    elif failure is not None and rests(failure):
+        # Without rotation the refusal still counts, so a later rotated run skips this account.
+        with contextlib.suppress(OSError, ValueError):
+            record(
+                ledger_path(), account_key(provider, choice.account.profile), Policy(),
+                now=time.time(), error=failure,
+            )
     elif status == "completed":
         # Without rotation the work still counts, so `auth usage` and a later
         # rotated run see it. A ledger that cannot be written does not lose the result.
@@ -1496,6 +1537,8 @@ def launch_job(
                 ledger_path(), account_key(provider, choice.account.profile), Policy(),
                 now=time.time(), usage=usage,
             )
+    if failure is not None:
+        summary["failure"] = failure
     if stderr_tail:
         summary["stderr_tail"] = stderr_tail
     if edits is not None:

@@ -47,6 +47,27 @@ class AccountTests(unittest.TestCase):
                 self.assertEqual(main(["auth", "login", provider, "work", "--device-auth"]), 0)
                 self.assertEqual(run.call_args.args[0], (provider, "login", "--device-auth"))
 
+    def test_a_fresh_sign_in_ends_the_account_rest(self):
+        from firstchair import rotation
+
+        ledger = rotation.ledger_path()
+        for key in ("codex:work", "codex:other"):
+            rotation.record(ledger, key, rotation.Policy(), now=rotation.time.time(), error="authorization_failed")
+        with (
+            patch("firstchair.accounts.shutil.which", return_value="/fake/codex"),
+            patch("firstchair.accounts.sys.stdin.isatty", return_value=True),
+            patch("firstchair.accounts.subprocess.run") as run,
+        ):
+            run.return_value.returncode = 1
+            self.assertEqual(main(["auth", "login", "codex", "work"]), 1)
+            self.assertIsNotNone(rotation.read_ledger(ledger)["codex:work"]["cooldown_until"])
+            run.return_value.returncode = 0
+            self.assertEqual(main(["auth", "login", "codex", "work"]), 0)
+        accounts = rotation.read_ledger(ledger)
+        self.assertIsNone(accounts["codex:work"]["cooldown_until"])
+        # Only the account that signed in is cleared.
+        self.assertIsNotNone(accounts["codex:other"]["cooldown_until"])
+
     def test_claude_probe_returns_only_classification(self):
         payload = {"type": "result", "is_error": True, "api_error_status": 429,
                    "result": "invented private data"}
