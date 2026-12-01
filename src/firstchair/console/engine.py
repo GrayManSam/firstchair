@@ -6,6 +6,8 @@ already writes:
 * score boards under ``<project>/.firstchair/conduct/<name>/board.json``,
 * delegate job records under ``<project>/.firstchair/delegations/``,
 * workflow run records under ``<project>/.firstchair/*.json``,
+* the outcome ledger under ``<project>/.firstchair/ledger/outcomes.jsonl``,
+  summarized the way ``firstchair stats`` does,
 * the account ledger in ``$XDG_STATE_HOME/firstchair/account-ledger.json``,
 * ``cswap list --json`` when the claude-swap bridge is on.
 
@@ -22,7 +24,7 @@ from __future__ import annotations
 
 import os
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -111,6 +113,33 @@ class Run:
 
 
 @dataclass(frozen=True)
+class Rate:
+    rate: float
+    low: float
+    high: float
+
+
+@dataclass(frozen=True)
+class StatsGroup:
+    """One ``firstchair stats`` group: provider, model, effort and kind of work."""
+
+    project: str
+    provider: str
+    model: str
+    effort: str
+    kind: str
+    runs: int
+    completed: Rate | None
+    judged: int
+    accepted: Rate | None
+    tests_passed: Rate | None
+    self_reviewed: int
+    median_wall_seconds: float | None
+    median_total_tokens: float | None
+    comparable: bool
+
+
+@dataclass(frozen=True)
 class UsageWindow:
     label: str
     used_percent: int
@@ -153,6 +182,7 @@ class WorkView:
     runs: tuple[Run, ...] = ()
     errors: tuple[str, ...] = ()
     taken_at: float = 0.0
+    stats: tuple[StatsGroup, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -421,12 +451,66 @@ def read_runs(project: str, root: Path) -> list[Run]:
     ]
 
 
+def _rate(value: object) -> Rate | None:
+    if not isinstance(value, dict):
+        return None
+    try:
+        return Rate(float(value["rate"]), float(value["low"]), float(value["high"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _number(value: object) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+# A ledger only grows, so its size and change time say whether it needs reading again.
+_STATS_CACHE: dict[Path, tuple[tuple[int, int], tuple[StatsGroup, ...]]] = {}
+
+
+def read_stats(project: str, root: Path) -> tuple[StatsGroup, ...]:
+    """The project's everyday work, grouped as ``firstchair stats`` groups it."""
+    from .. import outcomes
+
+    # discover_projects already maps a linked worktree to its main checkout,
+    # which is where the ledger lives, so no git call is needed on each refresh.
+    state = root / STATE_DIR
+    path = outcomes.ledger_file(state)
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return ()
+    stamp = (info.st_size, info.st_mtime_ns)
+    cached = _STATS_CACHE.get(path)
+    if cached is not None and cached[0] == stamp:
+        groups = cached[1]
+    else:
+        report = outcomes.summarize(outcomes.read(state))
+        groups = tuple(
+            StatsGroup(
+                project=project, provider=str(row["provider"]), model=str(row["model"]),
+                effort=str(row["effort"]), kind=str(row["kind"]), runs=int(row["runs"]),
+                completed=_rate(row.get("completed")), judged=int(row["judged"]),
+                accepted=_rate(row.get("accepted")), tests_passed=_rate(row.get("tests_passed")),
+                self_reviewed=int(row.get("self_reviewed") or 0),
+                median_wall_seconds=_number(row.get("median_wall_seconds")),
+                median_total_tokens=_number(row.get("median_total_tokens")),
+                comparable=bool(row.get("comparable")),
+            )
+            for row in report["groups"]  # type: ignore[union-attr]
+        )
+        _STATS_CACHE[path] = (stamp, groups)
+    # Groups keep the project they were read for, even when two names share a ledger.
+    return tuple(group if group.project == project else replace(group, project=project) for group in groups)
+
+
 def work(projects: tuple[tuple[str, Path], ...]) -> WorkView:
     """The work lane: score boards, delegate jobs and runs of every project."""
     now = time.time()
     scores: list[Score] = []
     jobs: list[Job] = []
     runs: list[Run] = []
+    stats: list[StatsGroup] = []
     errors: list[str] = []
     for name, root in projects:
         try:
@@ -435,10 +519,16 @@ def work(projects: tuple[tuple[str, Path], ...]) -> WorkView:
             runs.extend(read_runs(name, root))
         except Exception as error:  # One broken project must not blank the others.
             errors.append(f"{name}: {error}")
+        try:
+            stats.extend(read_stats(name, root))
+        except Exception as error:  # A bad ledger must not hide the project's work.
+            errors.append(f"{name} outcomes: {error}")
     # Running work first, then the most recent.
     scores.sort(key=lambda s: (not s.running, -(s.ended_at or 0), s.project, s.name))
     jobs.sort(key=lambda j: (j.status != "running", -(j.started_at or 0), j.project, j.name))
-    return WorkView(projects, tuple(scores), tuple(jobs), tuple(runs), tuple(errors), now)
+    # Most-measured groups first: they are the ones worth comparing.
+    stats.sort(key=lambda g: (not g.comparable, -g.judged, -g.runs, g.project, g.provider, g.model))
+    return WorkView(projects, tuple(scores), tuple(jobs), tuple(runs), tuple(errors), now, tuple(stats))
 
 
 # -- accounts ---------------------------------------------------------------------

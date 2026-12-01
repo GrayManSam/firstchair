@@ -12,7 +12,8 @@ from rich.text import Text
 
 from ..avatars import AVATARS, Avatar, text_color
 from .engine import (
-    Account, AccountsView, Job, Part, Run, Score, Seat, Snapshot, format_ago, format_duration, format_tokens,
+    Account, AccountsView, Job, Part, Rate, Run, Score, Seat, Snapshot, StatsGroup, format_ago, format_duration,
+    format_tokens,
 )
 from .theme import Palette
 
@@ -288,6 +289,44 @@ def run_line(run: Run, palette: Palette) -> Text:
     text.append(f"  {run.project} · stage {run.stage}", style=palette.muted)
     if run.session:
         text.append(f" · session {run.session}", style=palette.muted)
+    return text
+
+
+def _rate_text(label: str, rate: Rate | None, palette: Palette) -> Text:
+    """``accepted 80% (52–96)``: the share with its 95% interval, or a dash when nothing counts."""
+    text = Text()
+    text.append(f"{label} ", style=palette.muted)
+    if rate is None:
+        text.append("–", style=palette.muted)
+    else:
+        text.append(f"{rate.rate:.0%}", style=palette.foreground)
+        text.append(f" ({rate.low:.0%}–{rate.high:.0%})", style=palette.muted)
+    return text
+
+
+def stats_line(group: StatsGroup, palette: Palette) -> Text:
+    """One ``firstchair stats`` group on one line. Every figure is spelled out, not only colored."""
+    text = Text(no_wrap=True, overflow="ellipsis")
+    text.append(group.provider, style=provider_style(group.provider, palette))
+    text.append(f"  {group.model} · {group.effort} · {group.kind}", style=palette.foreground)
+    text.append(f" · {group.project}", style=palette.muted)
+    text.append(f"\n  {group.runs} run{'s' if group.runs != 1 else ''}", style=palette.foreground)
+    text.append(f", {group.judged} judged", style=palette.muted)
+    if not group.comparable:
+        text.append(" (too few to compare)", style=palette.warn)
+    for label, rate in (("completed", group.completed), ("accepted", group.accepted),
+                        ("tests passed", group.tests_passed)):
+        text.append("  ·  ", style=palette.muted)
+        text.append_text(_rate_text(label, rate, palette))
+    extras = []
+    if group.median_wall_seconds is not None:
+        extras.append(f"median {format_duration(group.median_wall_seconds)}")
+    if group.median_total_tokens is not None:
+        extras.append(f"{format_tokens(int(group.median_total_tokens))} tokens")
+    if group.self_reviewed:
+        extras.append(f"{group.self_reviewed} self-reviewed")
+    if extras:
+        text.append("  ·  " + " · ".join(extras), style=palette.muted)
     return text
 
 

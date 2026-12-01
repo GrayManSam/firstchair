@@ -184,6 +184,90 @@ class AccountsTest(unittest.TestCase):
             self.assertFalse((state / "firstchair" / "account-ledger.json").exists())
 
 
+def _outcome(root: Path, number: int, provider: str, **extra: object) -> str:
+    """Append one synthetic outcome event; returns its run ID."""
+    run_id = f"{number:032x}"
+    ledger = root / ".firstchair" / "ledger"
+    ledger.mkdir(parents=True, exist_ok=True)
+    event = {"schema_version": 1, "event": "outcome", "run_id": run_id, "at": "2026-12-01T00:00:00+00:00",
+             "provider": provider, "status": "completed", "source": "work", "wall_seconds": 30,
+             "total_tokens": 1000, **extra}
+    with (ledger / "outcomes.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(event) + "\n")
+    return run_id
+
+
+def _verdict(root: Path, run_id: str, verdict: str, **extra: object) -> None:
+    with (root / ".firstchair" / "ledger" / "outcomes.jsonl").open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({"schema_version": 1, "event": "verdict", "run_id": run_id,
+                                 "verdict": verdict, "by": "lead", **extra}) + "\n")
+
+
+class StatsTest(unittest.TestCase):
+    def test_outcomes_are_grouped_like_firstchair_stats_and_measured_groups_come_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(Path(tmp), "alpha")
+            for number in range(6):
+                run = _outcome(root, number, "codex", model_used="gpt-fixture", kind="fix")
+                _verdict(root, run, "accepted" if number else "rejected", tests="pass")
+            _outcome(root, 50, "grok", kind="review")
+            # A best guess stays out of the model label, as in firstchair stats.
+            _outcome(root, 51, "agy", model_expected="gemini-fixture", model_source="requested")
+            view = engine.work((("alpha", root),))
+        # Comparable groups first, then by judged and total runs, then by name.
+        self.assertEqual([g.provider for g in view.stats], ["codex", "agy", "grok"])
+        codex = view.stats[0]
+        self.assertEqual((codex.model, codex.kind, codex.runs, codex.judged, codex.comparable),
+                         ("gpt-fixture", "fix", 6, 6, True))
+        self.assertAlmostEqual(codex.accepted.rate, 5 / 6, places=3)
+        self.assertLess(codex.accepted.low, codex.accepted.rate)
+        self.assertEqual(codex.tests_passed.rate, 1.0)
+        self.assertEqual(view.stats[1].model, "default")
+        self.assertFalse(view.stats[2].comparable)
+        self.assertIsNone(view.stats[2].accepted)
+
+    def test_an_unchanged_ledger_is_not_read_again(self):
+        from firstchair import outcomes
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(Path(tmp), "alpha")
+            _outcome(root, 1, "codex")
+            with mock.patch.object(outcomes, "read", wraps=outcomes.read) as reads:
+                engine.work((("alpha", root),))
+                engine.work((("alpha", root),))
+                self.assertEqual(reads.call_count, 1)
+                _outcome(root, 2, "codex")
+                self.assertEqual(engine.work((("alpha", root),)).stats[0].runs, 2)
+                self.assertEqual(reads.call_count, 2)
+
+    def test_no_ledger_and_a_broken_ledger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(Path(tmp), "alpha")
+            self.assertEqual(engine.work((("alpha", root),)).stats, ())
+            (root / ".firstchair" / "ledger").mkdir()
+            (root / ".firstchair" / "ledger" / "outcomes.jsonl").write_text("not json\n{\n")
+            view = engine.work((("alpha", root),))
+        self.assertEqual(view.stats, ())
+        self.assertEqual(view.errors, ())
+
+    @unittest.skipIf(textual is None, "needs the tui extra")
+    def test_a_group_reads_in_words(self):
+        from firstchair.console import render
+        from firstchair.console.theme import DARK, Palette
+
+        group = engine.StatsGroup(
+            project="alpha", provider="codex", model="gpt-fixture", effort="high", kind="fix", runs=6,
+            completed=engine.Rate(1.0, 0.61, 1.0), judged=6, accepted=engine.Rate(0.833, 0.436, 0.97),
+            tests_passed=None, self_reviewed=1, median_wall_seconds=90.0, median_total_tokens=12000.0,
+            comparable=True,
+        )
+        line = render.stats_line(group, Palette.from_theme(DARK)).plain
+        for words in ("codex", "gpt-fixture · high · fix", "6 runs, 6 judged", "accepted 83% (44%–97%)",
+                      "tests passed –", "1 self-reviewed"):
+            self.assertIn(words, line)
+        self.assertNotIn("too few", line)
+
+
 class FormatTest(unittest.TestCase):
     def test_durations_and_tokens(self):
         self.assertEqual([engine.format_duration(s) for s in (None, 42, 185, 7980, 367200)],
@@ -511,6 +595,19 @@ class ConsoleAppTest(unittest.TestCase):
                 app.confirm_cancel(app.snap.work.scores[0])
             self.assertNotIsInstance(app.screen, ConfirmModal)
             self.assertIn("conduct resume", notify.call_args.args[0])
+
+        self._run(scenario)
+
+    def test_o_opens_the_outcomes_view(self):
+        async def scenario(app, pilot):
+            from firstchair.console.app import StatsScreen
+
+            await pilot.press("o")
+            await pilot.pause(0.2)
+            self.assertIsInstance(app.screen, StatsScreen)
+            # The fixture project has no ledger, so the view explains itself.
+            shown = "".join(str(item.render()) for item in app.screen.query("Static"))
+            self.assertIn("No measured work yet", shown)
 
         self._run(scenario)
 

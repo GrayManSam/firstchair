@@ -62,7 +62,7 @@ without it.
 
 ```sh
 fchair                 # or just: firstchair
-fchair scores          # open straight to scores, workers, accounts or runs
+fchair scores          # open straight to scores, workers, accounts, runs or stats
 fchair --repo ../api   # also watch another checkout
 fchair --no-mouse      # leave clicks to tmux or another multiplexer
 ```
@@ -92,14 +92,15 @@ The menu below opens full views and the things the console can do:
 | Resume a score | Continues a score whose conductor died, without re-running completed parts |
 | Clear a cooldown | Lets a resting account be used again |
 | Refresh usage | Reads every account's real usage again. No prompt is sent |
+| How each provider did (`o`) | The `firstchair stats` report: runs, completion, acceptance and test pass rates with 95% intervals, median time and tokens, by provider, model, effort and kind. Groups with fewer than 5 judged runs say they are too few to compare |
 | Check providers | Runs `doctor` again |
 
 Work the console starts runs as a normal `firstchair` process in the
 background, so it keeps going after you close the console. You get an alert
 when a part, score or worker finishes or fails.
 
-**Keys:** arrows or `j`/`k` move, Enter chooses, Esc goes back. `s`, `w`
-and `a` jump to scores, workers and accounts. `n` starts a score, `d`
+**Keys:** arrows or `j`/`k` move, Enter chooses, Esc goes back. `s`, `w`,
+`a` and `o` jump to scores, workers, accounts and outcomes. `n` starts a score, `d`
 dispatches a worker, `f` refreshes, Ctrl-T switches between dark and light
 (remembered), `?` lists every key, and `q` or Ctrl-C quits. Every state is
 spelled out in words, not only shown as a color.

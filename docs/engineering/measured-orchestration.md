@@ -1,10 +1,10 @@
 # Measured orchestration
 
 Status: built, 2026-12-01. The operator's guide is
-[Measure every worker](../orchestration.md#measure-every-worker). Still open:
-a console view of the report. Claude Code, Grok Build and GitHub Copilot
-report the model they used. Codex and Antigravity name none, so they
-record `unknown`.
+[Measure every worker](../orchestration.md#measure-every-worker). The console
+shows the report (`o`). Claude Code, Grok Build and GitHub Copilot report the
+model they used. Codex and Antigravity name none, so `model_used` stays
+empty and a best guess is kept apart in `model_expected`.
 
 Firstchair runs three providers, Claude Code, Codex and Grok Build, and each
 offers several models and effort levels. They differ in how well they design,

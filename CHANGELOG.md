@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- The console shows the `firstchair stats` report: press `o`, pick "How
+  each provider did" from the menu, or run `fchair stats`. Each group of
+  provider, model, effort and kind shows its runs, judged runs, completion,
+  acceptance and test pass rates with 95% intervals, median time and
+  tokens, and says when it has too few judged runs to compare. A ledger is
+  read again only when it changes.
 - `delegate finish NAME --discard` throws a job away unjudged: worktree and
   branch removed, no verdict recorded. Finishing a trial run with
   `--delete-branch --force` recorded its work as rejected, which steers
