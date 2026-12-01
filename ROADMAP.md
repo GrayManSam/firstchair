@@ -43,7 +43,8 @@ gate still needs real-provider runs and recovery rehearsals.
 - GitHub Copilot CLI 1.0.117 and Antigravity CLI 1.5.20 as seats: version
   gates, read-only `run` adapters, delegate and conductor workers, and real
   usage from their own `/usage` screens, each checked with one real call.
-  Antigravity has no named sign-ins yet.
+  A named Antigravity sign-in gets a private home folder, because `agy`
+  keeps its sign-in under the home directory.
 
 **Next, for the beta**
 
@@ -52,7 +53,8 @@ gate still needs real-provider runs and recovery rehearsals.
 - The Grok read worker gets the same deny rules as the live adapter.
 - A published platform, Python and provider version matrix, clean-install
   and upgrade rehearsals, and branch protection on `main`.
-- Named Antigravity sign-ins, once `agy` offers a config-home setting.
+- Rotation across several real Copilot or Antigravity accounts. It has not
+  been run.
 
 Increment the prerelease counter for each new build in a stage. Patch releases fix defects in a stable line. Minor releases add capabilities. Document breaking changes and migration paths during 0.x, then reserve breaking public interface changes for major releases from 1.0 onward.
 

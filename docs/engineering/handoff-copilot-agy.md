@@ -91,7 +91,7 @@ empty allow list is not safe.
 ## Still open
 
 - Rotation across several real Copilot or Antigravity accounts has not been
-  run.
+  run. The only named sign-in on this machine is `codex/work`.
 - The Codex test prompt on the development host failed because that
   workspace is out of credits, so the Codex end-to-end setup test is
   unverified there. Copilot passed. The failure now reports `rate_limited`.
