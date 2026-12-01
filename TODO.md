@@ -116,6 +116,10 @@ The conductor starts another Grok process when the seat is `self`.
 - [x] Rotate among signed-in accounts before each stage using real usage read from Codex and Claude Code, cooldowns and optional budgets, and record the selection rationale.
 - [ ] Read Grok Build usage when its CLI offers a headless way. Read Claude usage from the stage's own output so no extra prompt is needed.
 - [x] Rotate accounts for `delegate` and `conduct` workers.
+- [x] Add GitHub Copilot CLI and Antigravity CLI seats with version gates, parsers, worker deny rules, `/usage` readers and one recorded real call each.
+- [x] Named Antigravity sign-ins. `agy` has no config-home setting, so each
+      named sign-in gets a private home folder.
+- [ ] Rotation across several real Copilot accounts.
 - [ ] Verify rotation across several real signed-in accounts of one provider.
 - [x] Route among models using task requirements (evidence-based `auto`, see Measured orchestration).
 - [ ] Verify state backup, restart, migration and workspace recovery paths with synthetic data.

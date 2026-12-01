@@ -1,4 +1,4 @@
-"""Read-only live adapters for Codex CLI, Claude Code and Grok Build.
+"""Read-only live adapters for Codex CLI, Claude Code, Grok Build, GitHub Copilot CLI and Antigravity CLI.
 
 Each stage launches one bounded, non-interactive provider process. The
 controller chooses the executable, flags, working directory, environment and
@@ -22,15 +22,18 @@ from . import cswap
 from .accounts import CREDENTIAL_OVERRIDES, HOME_VARIABLE, account_environment, profile_home
 from .fallback import is_transient
 from .rotation import Rotation, account_key
+from .agy_json import forget_agy_conversation, parse_agy_json
 from .claude_json import parse_claude_stream_reply
 from .codex_jsonl import parse_codex_jsonl
+from .copilot_jsonl import forget_sessions as forget_copilot_sessions
+from .copilot_jsonl import parse_copilot_jsonl
 from .grok_jsonl import parse_grok_jsonl
 from .provider import ProviderError, _subprocess_environment, run_bounded
 from .redaction import _is_secret_name
 from .usage import Reply, Usage
 from .versions import check_version, read_version
 
-PROVIDERS = ("codex", "claude", "grok")
+PROVIDERS = ("codex", "claude", "grok", "copilot", "agy")
 MAX_PROMPT_BYTES = 256 * 1024
 # Names a signed-in CLI needs to find its own login, config and caches.
 _LIVE_ENV_NAMES = frozenset({
@@ -43,6 +46,8 @@ _PARSERS: dict[str, Callable[..., Reply]] = {
     "codex": parse_codex_jsonl,
     "claude": parse_claude_stream_reply,
     "grok": parse_grok_jsonl,
+    "copilot": parse_copilot_jsonl,
+    "agy": parse_agy_json,
 }
 
 
@@ -72,7 +77,8 @@ def live_environment(provider: str, profile: str | None = None) -> dict[str, str
         name: value for name, value in _subprocess_environment().items()
         if not _is_secret_name(name)
     }
-    for name in (*_LIVE_ENV_NAMES, HOME_VARIABLE[provider]):
+    own_home = (HOME_VARIABLE[provider],) if provider in HOME_VARIABLE else ()
+    for name in (*_LIVE_ENV_NAMES, *own_home):
         if name in source and name not in CREDENTIAL_OVERRIDES:
             environment[name] = source[name]
     environment["NO_COLOR"] = "1"
@@ -128,7 +134,10 @@ def build_command(provider: str, workspace: Path | None, prompt_file: Path) -> t
             "codex", "--ask-for-approval", "never", "exec", "--ephemeral",
             "--sandbox", "read-only", "--skip-git-repo-check", "--color", "never",
             # Drop user-configured MCP servers so tools cannot reach outside the sandbox.
-            "--config", "mcp_servers={}", "--json",
+            # Plugins bring their own MCP servers, which mcp_servers={} does not remove
+            # (seen on 0.172.0 with a marketplace plugin), so plugins and apps are off too.
+            "--config", "mcp_servers={}", "--config", "features.plugins=false",
+            "--config", "features.apps=false", "--json",
         )
         return (*argv, "-"), True
     if provider == "claude":
@@ -154,6 +163,24 @@ def build_command(provider: str, workspace: Path | None, prompt_file: Path) -> t
             "--deny", "Bash", "--deny", "run_terminal_command", "--deny", "WebFetch",
         )
         return argv, False
+    if provider == "copilot":
+        # Shell, writes, URLs and memory denied; deny rules win over any allow,
+        # and a prompt-mode request no rule allows is denied. The prompt file is
+        # the only path outside the workspace it may read.
+        argv = (
+            "copilot", "-p", f"Your full instructions are in the file {prompt_file}. Read that file first and follow it.",
+            "--output-format", "json", "--no-auto-update", "--no-color", "--disable-builtin-mcps",
+            "--no-ask-user", "--disallow-temp-dir", "--add-dir", str(prompt_file.parent),
+            "--usage-output-file", str(prompt_file.parent / "usage.json"),
+            "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "url", "--deny-tool", "memory",
+        )
+        return argv, False
+    if provider == "agy":
+        # The prompt on stdin. Antigravity's own deny rules for this run override
+        # the user's settings.json allow list.
+        settings = '{"permissions":{"allow":[],"deny":["command(*)","write_file(/)","read_url(*)","execute_url(*)","mcp(*)"]}}'
+        argv = ("agy", "--output-format", "json", "--disable-slash-commands", "--settings", settings)
+        return argv, True
     raise ValueError(f"unknown live provider {provider}")
 
 
@@ -224,6 +251,17 @@ class LiveProvider:
                     returncode, output = asyncio.run(
                         _bounded(argv, request, self.limits.output_bytes, cwd, env, timeout, timeout_error)
                     )
+                if self.provider == "agy":
+                    # Antigravity saves each headless run as a conversation; drop this one.
+                    forget_agy_conversation(argv[0], env, output)
+                if self.provider == "copilot" and self.workspace is None:
+                    # The run's folder is this temporary one, so its saved session is ours.
+                    forget_copilot_sessions(env, scratch, empty_only=False)
+                if self.provider == "copilot":
+                    # Token counts come from the usage file Copilot writes as it ends.
+                    usage_path = Path(scratch) / "usage.json"
+                    usage_file = usage_path.read_bytes()[:1024 * 1024] if usage_path.is_file() else None
+                    return parse_copilot_jsonl(output, version=version, returncode=returncode, usage_file=usage_file)
         except OSError:
             raise ProviderError("provider_unavailable") from None
         return _PARSERS[self.provider](output, version=version, returncode=returncode)

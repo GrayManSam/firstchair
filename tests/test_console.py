@@ -357,7 +357,18 @@ class ControlTest(unittest.TestCase):
         self.assertIn("run", argv)
         self.assertEqual(argv[argv.index("--session") + 1], control.SESSION)
         self.assertIn("--rotate-accounts", argv)
+        self.assertEqual(argv[argv.index("--providers") + 1], "all")
         self.assertEqual((cwd, log_arg), (self.root, log))
+        with self.assertRaisesRegex(control.ControlError, "not in this run's providers"):
+            control.plan_score(self.root, score, "claude", "solo", team=("claude",))
+        auto = _score_file(self.base / "auto.json",
+                           {"name": "look", "seat": "auto", "mode": "read", "task": "Read the tests"})
+        solo = control.plan_score(self.root, auto, "claude", "solo", team=("claude",))
+        self.assertEqual({part["provider"] for part in solo.parts}, {"claude"})
+        with mock.patch.object(control, "_start", return_value=1) as start:
+            control.launch_score(solo)
+        argv = start.call_args.args[0]
+        self.assertEqual(argv[argv.index("--providers") + 1], "claude")
         board = _board(self.root, "night", "running", [], session=control.SESSION)
         del board
         (running,) = engine.read_scores("alpha", self.root, time.time())
@@ -559,3 +570,106 @@ class ConsoleAppTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SetupControlTest(unittest.TestCase):
+    """The setup view's control layer: next steps, sign-in checks, tests and teams."""
+
+    def test_next_step_walks_install_sign_in_test_ready(self):
+        S = control.SetupStatus
+        self.assertEqual(S("codex").next_step, "check")
+        self.assertEqual(S("codex", False, contract="missing").next_step, "install")
+        self.assertEqual(S("codex", True, "9.9.9", "unsupported_provider_version").next_step, "update")
+        self.assertEqual(S("codex", True, "1.0.0", "verified").next_step, "check")
+        self.assertEqual(S("codex", True, "1.0.0", "verified", False).next_step, "sign-in")
+        self.assertEqual(S("codex", True, "1.0.0", "verified", True).next_step, "test")
+        self.assertEqual(S("codex", True, "1.0.0", "verified", True, "ok").next_step, "ready")
+
+    def test_check_reads_the_sign_in_without_a_prompt(self):
+        from firstchair import live, quota
+
+        ready = {"executable": "/fake/agy", "version": "1.5.20", "contract": "verified"}
+        with mock.patch.object(live, "readiness", return_value=ready), \
+                mock.patch.object(quota, "read_quota", return_value=object()) as read:
+            status = control.check_setup("agy")
+        read.assert_called_once_with("agy", None)
+        self.assertEqual((status.signed_in, status.next_step), (True, "test"))
+        with mock.patch.object(live, "readiness", return_value=ready), \
+                mock.patch.object(quota, "read_quota", return_value=None):
+            self.assertEqual(control.check_setup("agy").next_step, "sign-in")
+        missing = {"executable": None, "version": None, "contract": "missing"}
+        with mock.patch.object(live, "readiness", return_value=missing), \
+                mock.patch.object(quota, "read_quota", side_effect=AssertionError("not asked")):
+            status = control.check_setup("grok")
+        self.assertEqual(status.next_step, "install")
+        self.assertIn(control.INSTALL_HINTS["grok"], status.detail)
+
+    def test_a_passed_test_survives_a_recheck_of_the_same_version(self):
+        from firstchair import live, quota
+
+        ready = {"executable": "/fake/codex", "version": "1.0.0", "contract": "verified"}
+        before = control.SetupStatus("codex", True, "1.0.0", "verified", True, "ok")
+        with mock.patch.object(live, "readiness", return_value=ready), \
+                mock.patch.object(quota, "read_quota", return_value=object()):
+            self.assertEqual(control.check_setup("codex", before).next_step, "ready")
+
+    def test_the_test_prompt_must_come_back(self):
+        from firstchair import live
+        from firstchair.provider import ProviderError
+        from firstchair.usage import Reply, Usage
+
+        with mock.patch.object(live.LiveProvider, "ask", return_value=Reply("FIRSTCHAIR_SETUP_OK", Usage())):
+            self.assertEqual(control.test_provider("claude")[0], "ok")
+        with mock.patch.object(live.LiveProvider, "ask", return_value=Reply("hello", Usage())):
+            self.assertEqual(control.test_provider("claude")[0], "unexpected_reply")
+        with mock.patch.object(live.LiveProvider, "ask", side_effect=ProviderError("authorization_failed")):
+            self.assertEqual(control.test_provider("claude")[0], "authorization_failed")
+
+    def test_login_runs_the_providers_own_sign_in(self):
+        self.assertEqual(control.login_argv("agy"), ["agy"])
+        self.assertEqual(control.login_argv("codex"), ["codex", "login"])
+        self.assertIn("terms", control.login_hint("agy").lower())
+        self.assertEqual(control.login_hint("codex"), "")
+        with self.assertRaises(control.ControlError):
+            control.login_argv("gemini")
+
+    def test_team_for_always_holds_the_lead(self):
+        self.assertIsNone(control.team_for("claude", None))
+        self.assertIsNone(control.team_for("claude", control.WORKER_PROVIDERS))
+        self.assertEqual(control.team_for("agy", ()), ("agy",))
+        self.assertEqual(control.team_for("claude", ("grok",)), ("claude", "grok"))
+
+
+class SetupScreenTest(ConsoleAppTest):
+    def test_setup_lists_every_provider_and_space_saves_the_team(self):
+        statuses = {
+            name: control.SetupStatus(name, True, "1.0.0", "verified", name != "agy", None)
+            for name in control.WORKER_PROVIDERS
+        }
+        with mock.patch.object(control, "check_setup", side_effect=lambda name, previous=None: statuses[name]):
+            async def scenario(app, pilot):
+                from firstchair.console.app import SetupScreen
+
+                await pilot.press("p")
+                for _ in range(30):
+                    await pilot.pause(0.1)
+                    if all(s.contract for s in app.setup.values()):
+                        break
+                self.assertIsInstance(app.screen, SetupScreen)
+                self.assertEqual(app.setup["agy"].next_step, "sign-in")
+                self.assertEqual(app.setup["codex"].next_step, "test")
+                for _ in range(30):
+                    await pilot.pause(0.1)
+                    if app.screen.highlighted() == "codex":
+                        break
+                self.assertEqual(app.screen.highlighted(), "codex")
+                await pilot.press("space")  # The first row: codex leaves the team.
+                for _ in range(20):
+                    await pilot.pause(0.05)
+                    if "codex" not in app.team:
+                        break
+                self.assertNotIn("codex", app.team)
+                self.assertEqual(sorted(control.load_settings()["team"]),
+                                 sorted(set(control.WORKER_PROVIDERS) - {"codex"}))
+
+            self._run(scenario)

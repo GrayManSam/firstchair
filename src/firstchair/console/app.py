@@ -95,6 +95,15 @@ Everywhere
 Dashboard
   s  scores      w  workers      a  accounts
   n  start a score               d  dispatch a worker
+  p  set up providers
+
+Set up providers
+  enter  the next step for the highlighted provider
+  c      check it again (version and sign-in; no prompt is sent)
+  C      check all five
+  l      sign in (the provider's own sign-in takes over the terminal)
+  t      send one tiny test prompt (asks first; uses a little quota)
+  space  add it to, or take it out of, your default team for new scores
 
 Scores
   enter  the conductor's output (for a score the console started)
@@ -142,7 +151,10 @@ class Row(ListItem):
         self.state = state
 
     def update(self, text: Text) -> None:
-        self.query_one(Static).update(text)
+        # A rebuild can clear the row while an older update is still queued.
+        matches = list(self.query(Static))
+        if matches:
+            matches[0].update(text)
 
 
 class Monitor(Static):
@@ -165,6 +177,7 @@ class DashboardScreen(Screen):
         Binding("a", "app.open('accounts')", "Accounts"),
         Binding("n", "app.start_score", "New score"),
         Binding("d", "app.dispatch_worker", "Dispatch"),
+        Binding("p", "app.open('setup')", "Set up"),
         Binding("question_mark", "app.help", "Help"),
         Binding("escape,left", "menu_back", "Back", show=False),
         Binding("q", "app.quit", "Quit"),
@@ -199,6 +212,7 @@ class DashboardScreen(Screen):
             ("Cancel a running score…", "cancel-menu"),
             ("Clear an account cooldown…", "cooldown-menu"),
             ("Refresh usage (no prompt sent)", "refresh"),
+            ("Set up providers: install, sign in, test, pick a team…", "setup"),
             ("Check providers (doctor)", "doctor"),
             ("Theme…", "theme-menu"),
             ("Keys and help", "help"),
@@ -250,6 +264,7 @@ class DashboardScreen(Screen):
             "workers": partial(app.action_open, "workers"),
             "accounts": partial(app.action_open, "accounts"),
             "runs": partial(app.action_open, "runs"),
+            "setup": partial(app.action_open, "setup"),
             "start-score": app.action_start_score,
             "dispatch": app.action_dispatch_worker,
             "refresh": app.action_refresh_usage,
@@ -316,6 +331,8 @@ class LiveList(Screen):
         yield Footer()
 
     def on_mount(self) -> None:
+        self._rebuilding = False
+        self._rebuild_pending = False
         self.query_one("#items", ListView).focus()
         self.watch(self.app, "generation", self._rebuild)
         self.watch(self.app, "theme", self._rebuild)
@@ -325,6 +342,22 @@ class LiveList(Screen):
         raise NotImplementedError
 
     async def _rebuild(self, _value: object = None) -> None:
+        # Setup checks finish close together. Overlapping rebuilds clear a row
+        # that the earlier one is still updating.
+        if self._rebuilding:
+            self._rebuild_pending = True
+            return
+        self._rebuilding = True
+        try:
+            while True:
+                self._rebuild_pending = False
+                await self._rebuild_once()
+                if not self._rebuild_pending:
+                    break
+        finally:
+            self._rebuilding = False
+
+    async def _rebuild_once(self) -> None:
         listview = self.query_one("#items", ListView)
         rows = self.rows((self.size.width or 80) - 6, self.app.palette)
         if not rows:
@@ -437,8 +470,84 @@ class AccountsScreen(LiveList):
             self.app.clear_cooldown(key)
 
 
+class SetupScreen(LiveList):
+    """Every provider's setup, one row each, with the next step to take."""
+
+    TITLE_TEXT = ("set up providers · enter next step · l sign in · t test · c check · C check all"
+                  " · space team")
+    BINDINGS = [
+        *LiveList.BINDINGS,
+        Binding("enter", "next_step", "Next step", priority=True),
+        Binding("l", "sign_in", "Sign in"),
+        Binding("t", "test", "Test"),
+        Binding("c", "check", "Check"),
+        Binding("C", "check_all", "Check all"),
+        Binding("space", "toggle_team", "Team"),
+    ]
+
+    def on_mount(self) -> None:
+        super().on_mount()
+        if not any(status.contract is not None for status in self.app.setup.values()):
+            self.app.check_setup_all()
+
+    def rows(self, width: int, palette: Palette) -> list[tuple[str, Text, str]]:
+        app = self.app
+        rows = [
+            (name, render.setup_line(status, name in app.team, palette),
+             f"{status.next_step}|{name in app.team}|{status.detail}")
+            for name, status in app.setup.items()
+        ]
+        solo = len(app.team) == 1
+        note = Text(
+            f"team for new scores: {', '.join(sorted(app.team)) if len(app.team) < 5 else 'all five'}"
+            + (" · a lead on its own reviews its own work, and those reviews are not counted as verdicts"
+               if solo else ""),
+            style=palette.muted,
+        )
+        return [*rows, ("", note, ",".join(sorted(app.team)))]
+
+    def action_next_step(self) -> None:
+        name = self.highlighted()
+        if not name:
+            return
+        step = self.app.setup[name].next_step
+        if step == "install":
+            self.app.notify(f"Install {name} from {control.INSTALL_HINTS[name]}, then press c.", timeout=10)
+        elif step == "update":
+            self.app.notify(f"Firstchair does not support this {name} version. Update or change it, then press c.",
+                            severity="warning", timeout=10)
+        elif step == "sign-in":
+            self.app.sign_in(name)
+        elif step == "test":
+            self.app.confirm_test(name)
+        elif step == "check":
+            self.app.check_setup(name)
+        else:
+            self.app.notify(f"{name} is ready. Press t to test it again.")
+
+    def action_sign_in(self) -> None:
+        if name := self.highlighted():
+            self.app.sign_in(name)
+
+    def action_test(self) -> None:
+        if name := self.highlighted():
+            self.app.confirm_test(name)
+
+    def action_check(self) -> None:
+        if name := self.highlighted():
+            self.app.check_setup(name)
+
+    def action_check_all(self) -> None:
+        self.app.check_setup_all()
+
+    def action_toggle_team(self) -> None:
+        if name := self.highlighted():
+            self.app.toggle_team(name)
+
+
 SCREENS: dict[str, type[LiveList]] = {
     "scores": ScoresScreen, "workers": WorkersScreen, "accounts": AccountsScreen, "runs": RunsScreen,
+    "setup": SetupScreen,
 }
 
 
@@ -463,6 +572,14 @@ class FirstchairConsole(App):
         self.snap = engine.Snapshot()
         self._busy: set[str] = set()
         self._settings = control.load_settings()
+        self.setup: dict[str, control.SetupStatus] = {
+            name: control.SetupStatus(name) for name in control.WORKER_PROVIDERS
+        }
+        saved_team = self._settings.get("team")
+        self.team: set[str] = (
+            {name for name in saved_team if name in control.WORKER_PROVIDERS}
+            if isinstance(saved_team, list) else set(control.WORKER_PROVIDERS)
+        ) or set(control.WORKER_PROVIDERS)
 
     @property
     def palette(self) -> Palette:
@@ -486,6 +603,13 @@ class FirstchairConsole(App):
         self._poll_work()
         self._poll_accounts()
         self.check_seats(quiet=True)
+        if not self._settings.get("setup_seen"):
+            self.notify("New here? Press p to install, sign in to and test your providers.",
+                        title="Set up", timeout=12)
+            try:
+                control.save_setting("setup_seen", True)
+            except (OSError, ValueError):
+                pass
 
     # -- lanes ----------------------------------------------------------------------
 
@@ -576,6 +700,93 @@ class FirstchairConsole(App):
     def action_toggle_theme(self) -> None:
         self.set_theme(LIGHT.name if self.theme == DARK.name else DARK.name)
 
+    # -- provider setup ----------------------------------------------------------------
+
+    def check_setup(self, provider: str, *, quiet: bool = False) -> None:
+        def apply(status: object) -> None:
+            assert isinstance(status, control.SetupStatus)
+            self.setup[provider] = status
+            self.generation += 1
+            if not quiet:
+                self.notify(f"{provider}: {render.SETUP_STEPS[status.next_step]}", title="Setup")
+
+        previous = self.setup.get(provider)
+        self._lane(f"setup-{provider}", partial(control.check_setup, provider, previous), apply)
+
+    def check_setup_all(self) -> None:
+        self.notify("Checking each provider's version and sign-in (no prompt is sent)…", timeout=4)
+        for provider in control.WORKER_PROVIDERS:
+            self.check_setup(provider, quiet=True)
+
+    def sign_in(self, provider: str) -> None:
+        """Hand the terminal to the provider's own sign-in, then check it again."""
+        import subprocess
+
+        status = self.setup.get(provider)
+        if status is not None and status.next_step == "install":
+            self.notify(f"Install {provider} first: {control.INSTALL_HINTS[provider]}", severity="warning")
+            return
+        argv = control.login_argv(provider)
+        hint = control.login_hint(provider)
+        try:
+            with self.suspend():
+                print(f"\nSigning in to {provider}. Finish its sign-in; the console comes back after.\n",
+                      flush=True)
+                if hint:
+                    print(hint, flush=True)
+                code = subprocess.run(argv, check=False).returncode
+        except Exception as error:  # noqa: BLE001 - suspend is unsupported in some terminals
+            self.notify(f"Could not hand over the terminal ({error}). Run: {' '.join(argv)}",
+                        severity="warning", timeout=10)
+            return
+        if code != 0:
+            self.notify(f"{provider} sign-in did not finish", severity="warning")
+        self.check_setup(provider)
+
+    def confirm_test(self, provider: str) -> None:
+        status = self.setup.get(provider)
+        if status is None or not status.supported:
+            self.notify(f"Check {provider} first (press c)", severity="warning")
+            return
+
+        def answered(yes: bool | None) -> None:
+            if not yes:
+                return
+
+            def apply(result: object) -> None:
+                outcome, detail = result  # type: ignore[misc]
+                current = self.setup[provider]
+                self.setup[provider] = control.SetupStatus(
+                    provider, current.installed, current.version, current.contract,
+                    True if outcome == "ok" else current.signed_in, outcome, detail,
+                )
+                self.generation += 1
+                self.notify(f"{provider}: {detail}", title="Test passed" if outcome == "ok" else "Test failed",
+                            severity="information" if outcome == "ok" else "error", timeout=8)
+
+            self.notify(f"Sending {provider} a test prompt…", timeout=3)
+            self._lane(f"test-{provider}", partial(control.test_provider, provider), apply)
+
+        self.push_screen(ConfirmModal(
+            f"Test {provider}?",
+            f"Send {provider} one tiny read-only prompt, asking it to reply with one word. "
+            "It uses your real sign-in and a little quota.",
+            "Send it",
+        ), answered)
+
+    def toggle_team(self, provider: str) -> None:
+        team = set(self.team)
+        team.symmetric_difference_update({provider})
+        if not team:
+            self.notify("A team needs at least one provider", severity="warning")
+            return
+        self.team = team
+        try:
+            control.save_setting("team", sorted(team))
+        except (OSError, ValueError):
+            pass
+        self.generation += 1
+
     # -- accounts ---------------------------------------------------------------------
 
     def action_refresh_usage(self) -> None:
@@ -655,7 +866,8 @@ class FirstchairConsole(App):
         if not self.projects:
             self.notify("No project to run a score in. Open the console inside a checkout.", severity="warning")
             return
-        self.push_screen(ScoreForm(self.projects, self._settings.get("last_score", {})), self._score_requested)
+        defaults = {**self._settings.get("last_score", {}), "team": sorted(self.team)}
+        self.push_screen(ScoreForm(self.projects, defaults), self._score_requested)
 
     def _score_requested(self, request: ScoreRequest | None) -> None:
         if request is None:
@@ -667,7 +879,7 @@ class FirstchairConsole(App):
 
         self._lane("plan", partial(
             control.plan_score, request.root, request.score_path, request.lead, request.name,
-            request.limit, request.rotate,
+            request.limit, request.rotate, control.team_for(request.lead, request.team),
         ), apply)
 
     def _confirm_plan(self, plan: control.ScorePlan) -> None:
@@ -677,6 +889,7 @@ class FirstchairConsole(App):
         body.append(f" in {plan.root.name} · lead {plan.lead} · {plan.limit} at once", style=palette.muted)
         if plan.rotate:
             body.append(" · rotating accounts", style=palette.muted)
+        body.append(f" · team {', '.join(plan.team) if plan.team else 'all five'}", style=palette.muted)
         for part in plan.parts:
             body.append("\n  ")
             body.append(str(part.get("name")), style=palette.foreground)

@@ -115,6 +115,8 @@ run_workflow("synthetic task", Path(sys.argv[1]), str, lambda _: input(), str)
                     "codex": "adapter_unavailable",
                     "claude": "adapter_unavailable",
                     "grok": "adapter_unavailable",
+                    "copilot": "adapter_unavailable",
+                    "agy": "adapter_unavailable",
                 },
                 "stages": ["plan", "review", "synthesize"],
                 "limits": {

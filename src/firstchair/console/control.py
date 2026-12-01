@@ -27,8 +27,8 @@ from .engine import Job, Score
 
 # One lead-session ID for everything this console process starts.
 SESSION = "console-" + secrets.token_hex(4)
-LEADS = ("claude", "codex", "grok")
-WORKER_PROVIDERS = ("codex", "claude", "grok")
+LEADS = ("claude", "codex", "grok", "copilot", "agy")
+WORKER_PROVIDERS = ("codex", "claude", "grok", "copilot", "agy")
 
 
 class ControlError(Exception):
@@ -131,10 +131,20 @@ class ScorePlan:
     limit: int
     rotate: bool
     parts: tuple[dict, ...]
+    team: tuple[str, ...] | None = None  # None: every provider
+
+
+def team_for(lead: str, chosen: tuple[str, ...] | list[str] | None) -> tuple[str, ...] | None:
+    """The providers a score may use: the chosen ones plus the lead, or None for all five."""
+    if chosen is None:
+        return None
+    names = {name for name in chosen if name in WORKER_PROVIDERS} | {lead}
+    return None if len(names) == len(WORKER_PROVIDERS) else tuple(n for n in WORKER_PROVIDERS if n in names)
 
 
 def plan_score(
     root: Path, score_path: Path, lead: str, name: str, limit: int | None = None, rotate: bool = False,
+    team: tuple[str, ...] | None = None,
 ) -> ScorePlan:
     """Check a score the way ``conduct run`` will, without starting anything."""
     from ..conductor import (
@@ -152,13 +162,13 @@ def plan_score(
         if board_path(root, name).parent.exists():
             raise DelegateError(f"score {name} already exists in {root.name}; choose another name")
         _preflight(root, score.parts)
-        planned = resolve(lead, score.parts)
+        planned = resolve(lead, score.parts, team=frozenset(team) if team else None)
         _check_after(score.parts, _waves(list(range(len(score.parts))), chosen))
     except (DelegateError, ValueError) as error:
         raise ControlError(str(error)) from None
     raw = planned["parts"]
     parts = tuple(item for item in raw if isinstance(item, dict)) if isinstance(raw, list) else ()
-    return ScorePlan(root, score_path, lead, name, chosen, rotate, parts)
+    return ScorePlan(root, score_path, lead, name, chosen, rotate, parts, team)
 
 
 def launch_score(plan: ScorePlan) -> Path:
@@ -168,6 +178,7 @@ def launch_score(plan: ScorePlan) -> Path:
         *_firstchair(), "conduct", "--repo", str(plan.root), "--session", SESSION,
         "run", "--lead", plan.lead, "--name", plan.name, "--score", str(plan.score_path),
         "--limit", str(plan.limit), *(["--rotate-accounts"] if plan.rotate else []),
+        *(["--providers", ",".join(plan.team)] if plan.team else ["--providers", "all"]),
     ]
     _start(argv, plan.root, log)
     _remember(plan.root, plan.name, {
@@ -325,7 +336,7 @@ def refresh_free_usage() -> list[str]:
     from ..quota import PROBE_COSTS_USAGE, read_quota
 
     targets: list[tuple[str, str | None]] = [(p["provider"], p["profile"]) for p in list_profiles()]
-    for provider in ("codex", "grok", "claude"):
+    for provider in WORKER_PROVIDERS:
         if shutil.which(provider):
             targets.append((provider, None))
     readings = {}
@@ -341,3 +352,127 @@ def refresh_free_usage() -> list[str]:
 def describe(data: object) -> str:
     """Pretty JSON for an output panel."""
     return json.dumps(data, indent=2)
+
+
+# -- setting up providers ----------------------------------------------------------------
+
+# Where to get each CLI. Firstchair installs nothing itself.
+INSTALL_HINTS = {
+    "codex": "https://github.com/openai/codex",
+    "claude": "https://docs.claude.com/en/docs/claude-code",
+    "grok": "https://docs.x.ai/build/cli",
+    "copilot": "https://github.com/github/copilot-cli",
+    "agy": "https://antigravity.google",
+}
+TEST_PROMPT = "Reply with exactly FIRSTCHAIR_SETUP_OK and nothing else. Use no tools."
+TEST_FAILURES = {
+    "provider_exit": "the CLI stopped with an error; it may be signed out or out of usage or credits. "
+                     "Open it directly to see its message",
+    "provider_turn_failed": "the provider refused the turn; it may be out of usage or credits",
+    "authorization_failed": "the sign-in was refused; press l to sign in again",
+    "rate_limited": "out of usage or credits; try again after its reset, or add credits",
+    "provider_timeout": "no answer within 3 minutes",
+    "unsupported_provider_version": "Firstchair does not support this version",
+    "provider_unavailable": "the CLI could not be started",
+}
+
+
+@dataclass(frozen=True)
+class SetupStatus:
+    """One provider's setup: installed, a version Firstchair accepts, signed in, tested."""
+
+    provider: str
+    installed: bool = False
+    version: str | None = None
+    contract: str | None = None  # verified | compatible | an error code | None (not asked)
+    signed_in: bool | None = None  # None: not checked yet
+    test: str | None = None  # "ok", an error code, or None (not run)
+    detail: str = ""
+
+    @property
+    def supported(self) -> bool:
+        return self.contract in ("verified", "compatible")
+
+    @property
+    def next_step(self) -> str:
+        """install, update, sign-in, check, test or ready."""
+        if self.contract is None:
+            return "check"
+        if not self.installed:
+            return "install"
+        if not self.supported:
+            return "update"
+        if self.signed_in is None:
+            return "check"
+        if not self.signed_in:
+            return "sign-in"
+        return "ready" if self.test == "ok" else "test"
+
+
+def check_setup(provider: str, previous: SetupStatus | None = None) -> SetupStatus:
+    """Ask the CLI its version, then whether it is signed in. No prompt is sent.
+
+    Being signed in is read from the CLI's own usage screen or status, the way
+    ``firstchair auth usage --refresh`` reads it, which needs a working sign-in.
+    """
+    from ..live import readiness
+    from ..quota import PROBE_COSTS_USAGE, read_quota
+
+    if provider not in WORKER_PROVIDERS:
+        raise ControlError(f"unknown provider {provider}")
+    report = readiness(provider)
+    installed = report.get("executable") is not None
+    version = report.get("version") if isinstance(report.get("version"), str) else None
+    contract = report.get("contract") if isinstance(report.get("contract"), str) else None
+    test = previous.test if previous is not None and previous.version == version else None
+    if not installed:
+        return SetupStatus(provider, contract="missing",
+                           detail=f"not on PATH · get it from {INSTALL_HINTS[provider]}")
+    status = SetupStatus(provider, True, version, contract, None, test)
+    if contract not in ("verified", "compatible"):
+        return status
+    if provider in PROBE_COSTS_USAGE:
+        return SetupStatus(provider, True, version, contract, None, test,
+                           "checking the sign-in here would send a prompt; run a test instead")
+    signed_in = read_quota(provider, None) is not None
+    return SetupStatus(provider, True, version, contract, signed_in, test if signed_in else None)
+
+
+def login_argv(provider: str) -> list[str]:
+    """The provider CLI's own sign-in for the default account.
+
+    Setup checks that default account. ``firstchair auth login`` needs a
+    profile name and exits before any sign-in.
+    """
+    if provider not in WORKER_PROVIDERS:
+        raise ControlError(f"unknown provider {provider}")
+    from ..accounts import LOGIN
+    return list(LOGIN[provider])
+
+
+def login_hint(provider: str) -> str:
+    """What to tell the operator before Antigravity's own sign-in opens."""
+    from ..accounts import LOGIN_HINTS
+    return LOGIN_HINTS.get(provider, "")
+
+
+def test_provider(provider: str) -> tuple[str, str]:
+    """One tiny read-only prompt through the live adapter: ("ok" or an error code, detail)."""
+    from ..live import LiveLimits, LiveProvider
+    from ..provider import ProviderError
+
+    if provider not in WORKER_PROVIDERS:
+        raise ControlError(f"unknown provider {provider}")
+    started = time.monotonic()
+    try:
+        reply = LiveProvider(provider, limits=LiveLimits(timeout=180.0)).ask(TEST_PROMPT)
+    except ProviderError as error:
+        code = str(error) or "provider_error"
+        return code, TEST_FAILURES.get(code, f"the test prompt failed ({code})")
+    elapsed = time.monotonic() - started
+    if "FIRSTCHAIR_SETUP_OK" not in reply.text:
+        return "unexpected_reply", f"answered in {elapsed:.0f}s, but not with the test word"
+    tokens = ""
+    if reply.usage.provenance == "measured" and reply.usage.input_tokens is not None:
+        tokens = f" · {reply.usage.input_tokens + (reply.usage.output_tokens or 0):,} tokens"
+    return "ok", f"answered in {elapsed:.0f}s{tokens}"

@@ -40,12 +40,12 @@ from .provider import ProviderError
 from .versions import check_version
 
 _READ_LIMIT = 1024 * 1024
-READERS = ("codex", "claude", "grok")
+READERS = ("codex", "claude", "grok", "copilot", "agy")
 # Reading these spends a little of the account, so they are refreshed less often. Claude Code
 # only on platforms without pseudo-terminals, where the prompt reader is the fallback.
 PROBE_COSTS_USAGE = () if os.name == "posix" else ("claude",)
 # Reading these is free but slow (a whole interactive session), so they are refreshed less often too.
-SLOW_READERS = ("grok", "claude")
+SLOW_READERS = ("grok", "claude", "copilot", "agy")
 _CLAUDE_WINDOW_MINUTES = {"five_hour": 300, "seven_day": 7 * 1440}
 _CLAUDE_PROBE = (
     "-p", "Reply with exactly FIRSTCHAIR_USAGE_OK. Do not use any tools.",
@@ -474,6 +474,149 @@ def read_claude_tui_quota(executable: str, env: dict[str, str], *, timeout: floa
     return parse_claude_usage(screen, time.time())
 
 
+# -- GitHub Copilot CLI: the "Active account/provider usage" rows of /usage --------------
+
+# "Plan ■■■■ 0% used • resets in 30 days 0 / 1,500 AIC", and "Session" and "Weekly"
+# rows with the same shape on plans that have rate limits.
+_COPILOT_ROW = re.compile(
+    r"\b(?P<label>Plan|Session|Weekly)\b(?P<between>[^%\n]{0,160}?)(?P<pct>\d{1,3}(?:\.\d+)?)%\s*used"
+    r"(?:\s*[•·]\s*resets\s+in\s+(?P<count>\d{1,4})\s*(?P<unit>minute|hour|day|week|month)s?)?",
+    re.IGNORECASE,
+)
+_UNIT_SECONDS = {"minute": 60, "hour": 3600, "day": 86400, "week": 7 * 86400, "month": 30 * 86400}
+# The plan budget is monthly and the weekly limit is a week. Copilot does not say
+# how long its session window is, so that stays unknown.
+_COPILOT_MINUTES = {"plan": 30 * 1440, "weekly": 7 * 1440, "session": None}
+_COPILOT_TUI_ARGS = ("--no-auto-update", "--no-color", "--disable-builtin-mcps")
+COPILOT_PROBE_FOLDER = "copilot-usage-probe"
+
+
+def parse_copilot_usage(screen: str, now: float) -> Quota:
+    """Read the Plan, Session and Weekly rows of Copilot's /usage. Anything else is refused."""
+    windows: dict[str, Window] = {}
+    for match in _COPILOT_ROW.finditer(screen):
+        pct = float(match.group("pct"))
+        if not 0 <= pct <= 100:
+            raise ValueError("invalid quota")
+        label = match.group("label").lower()
+        reset = None
+        if match.group("count"):
+            reset = int(now + int(match.group("count")) * _UNIT_SECONDS[match.group("unit").lower()])
+        windows[label] = Window(min(100, round(pct)), _COPILOT_MINUTES[label], reset)  # A redraw wins.
+    if not windows:
+        raise ValueError("invalid quota")
+    return Quota(tuple(windows[label] for label in ("session", "weekly", "plan") if label in windows), None, now)
+
+
+# -- Antigravity CLI: the "Models & Quota" panel of /usage ---------------------------------
+
+# "GEMINI MODELS  Models within this group: Gemini 4 Hydrogen  Weekly Limit Remaining [███] 100.00%"
+_AGY_GROUP = re.compile(
+    r"(?P<group>[A-Z][A-Z0-9 .-]{0,40}?)\s+MODELS\s+Models within this group:\s*(?P<models>[^\n]{1,300}?)\s*\n"
+    r"(?P<between>.{0,400}?)Weekly Limit Remaining(?P<bar>.{0,300}?)(?P<pct>\d{1,3}(?:\.\d+)?)%",
+    re.DOTALL,
+)
+# The status bar: "auto · Gemini 4 Hydrogen · high".
+_AGY_STATUS = re.compile(r"(?:auto|accept-edits|plan)\s*·\s*(?P<model>[^·\n]{1,80}?)\s*·")
+AGY_PROBE_FOLDER = "agy-usage-probe"
+
+
+def parse_agy_usage(screen: str, now: float) -> Quota:
+    """Read Antigravity's weekly limit for the model it runs on.
+
+    Each model group has its own weekly limit, shown as what remains. The group
+    holding the model in the status bar counts. Without one, the most used group
+    counts, so a reading never looks better than it is. The account line on the
+    same screen is never read.
+    """
+    groups = []
+    for match in _AGY_GROUP.finditer(screen):
+        if "Weekly Limit Remaining" in match.group("between"):
+            continue  # The percentage belongs to a later group.
+        remaining = float(match.group("pct"))
+        if not 0 <= remaining <= 100:
+            raise ValueError("invalid quota")
+        models = [model.strip().lower() for model in match.group("models").split(",")]
+        groups.append((models, min(100, round(100 - remaining))))
+    if not groups:
+        raise ValueError("invalid quota")
+    status = _AGY_STATUS.search(screen)
+    current = status.group("model").strip().lower() if status else None
+    chosen = [used for models, used in groups if current in models]
+    used = chosen[-1] if chosen else max(used for _, used in groups)
+    return Quota((Window(used, 7 * 1440, None),), None, now)
+
+
+def probe_folder(name: str) -> str:
+    """One empty, private folder under $XDG_STATE_HOME/firstchair for a usage probe."""
+    from .accounts import private_directory, profile_root
+
+    folder = profile_root().parent / name
+    private_directory(folder.parent, create=True)
+    private_directory(folder, create=True)
+    if any(folder.iterdir()):
+        raise ValueError("a usage probe folder must stay empty")
+    return str(folder)
+
+
+def _forget_copilot_probe_sessions(env: dict[str, str], folder: str) -> None:
+    """Remove the empty sessions Copilot saved for the usage probe's own folder."""
+    from pathlib import Path
+
+    from .copilot_jsonl import forget_sessions
+
+    if Path(folder).name == COPILOT_PROBE_FOLDER:
+        forget_sessions(env, folder, empty_only=True)
+
+
+def _copilot_ready(screen: str) -> bool:
+    """The prompt is drawn with the status bar under it ("/help" or "? help", by version)."""
+    return "❯" in screen and ("/help" in screen or "? help" in screen)
+
+
+def read_copilot_tui_quota(executable: str, env: dict[str, str], *, timeout: float = 45.0) -> Quota:
+    """Open Copilot's session in a pseudo-terminal, ask /usage, and close it. No prompt is sent.
+
+    Built-in MCP servers are off. It runs in one fixed empty folder and trusts
+    that folder for the session when asked.
+    """
+    from .tty_probe import ProbeError, ask
+
+    def answered(text: str) -> bool:
+        return "% used" in text and "Plan" in text
+
+    try:
+        screen = ask(
+            (executable, *_COPILOT_TUI_ARGS), env, "/usage",
+            ready=_copilot_ready,
+            answered=answered,
+            timeout=timeout,
+            cwd=probe_folder(COPILOT_PROBE_FOLDER),
+            respond=(("trust the files in this folder", (b"\r",)),),
+            after=lambda folder: _forget_copilot_probe_sessions(env, folder),
+        )
+    except ProbeError:
+        raise ValueError("invalid quota") from None
+    return parse_copilot_usage(screen, time.time())
+
+
+def read_agy_tui_quota(executable: str, env: dict[str, str], *, timeout: float = 45.0) -> Quota:
+    """Open Antigravity's session in a pseudo-terminal, ask /usage, and close it. No prompt is sent."""
+    from .tty_probe import ProbeError, ask
+
+    try:
+        screen = ask(
+            (executable,), env, "/usage",
+            ready=lambda text: "for shortcuts" in text,
+            answered=lambda text: bool(re.search(r"Weekly Limit Remaining.{0,300}?\d%", text, re.DOTALL)),
+            timeout=timeout,
+            cwd=probe_folder(AGY_PROBE_FOLDER),
+        )
+    except ProbeError:
+        raise ValueError("invalid quota") from None
+    return parse_agy_usage(screen, time.time())
+
+
 def read_quota(provider: str, profile: str | None, *, timeout: float = 15.0) -> Quota | None:
     """The account's real usage, or None when this provider cannot be asked."""
     from . import cswap
@@ -498,6 +641,11 @@ def read_quota(provider: str, profile: str | None, *, timeout: float = 15.0) -> 
             if os.name != "posix":
                 return None
             return read_grok_quota(executable, env, timeout=max(timeout, 45.0))
+        if provider in {"copilot", "agy"}:
+            if os.name != "posix":
+                return None
+            reader = read_copilot_tui_quota if provider == "copilot" else read_agy_tui_quota
+            return reader(executable, env, timeout=max(timeout, 45.0))
         return read_codex_quota(executable, env, timeout=timeout)
     except (OSError, ValueError, ProviderError, subprocess.SubprocessError):
         return None

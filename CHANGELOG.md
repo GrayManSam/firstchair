@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+- Setup sign-in runs the provider's own login. `firstchair auth login` still
+  needs a profile name.
+- A confined Antigravity worker keeps `~/.gemini`, not the whole home.
+  Other seats also lose `~/.config/antigravity`. Named sign-in drops
+  credential-file variables such as `GOOGLE_APPLICATION_CREDENTIALS`.
+- A Codex turn that fails because the account is out of credits or usage is
+  reported as `rate_limited`. The setup test says "out of usage or credits".
+  The provider's own message is not kept. Other Codex failures stay
+  `provider_exit`.
+- The console has a setup view (`p`): every provider's install, version,
+  sign-in and test status, with the next step one key away. Sign-in hands
+  the terminal to the provider's own login; the test sends one tiny prompt
+  after you confirm; checking sends none. Space picks a default team, and
+  the score dialog has team checkboxes.
+- Codex runs (live adapter and delegate workers) now also turn off plugins
+  and apps. On Codex 0.172.0, `mcp_servers={}` left MCP servers from
+  installed plugins running.
+- Pick the team: `--providers` on `delegate run`, `conduct plan` and
+  `conduct run` (or `FIRSTCHAIR_PROVIDERS`) limits a lead to the providers
+  you choose, from one to all five. The lead is always included. `auto`
+  runs the lead's own provider when no other is installed or allowed, and a
+  solo lead reviews its own work. A score's board keeps its team on resume.
+- A review on the same provider as the work it checks (solo or
+  `same_family`) is filed as a `self-review`. It still decides whether a
+  fix part runs, but never counts as a verdict or steers `auto`.
+- Named Antigravity sign-ins: each gets a private `HOME` (Antigravity keeps
+  its sign-in there), and `firstchair auth login agy NAME` opens Antigravity
+  for its first-run terms and sign-in.
+- Copilot and Antigravity runs no longer leave saved sessions behind: a
+  Copilot worker's session for its own worktree (or a live run's temporary
+  folder) is removed afterwards, unless `--keep-logs`.
+- GitHub Copilot CLI 1.0.117 and Antigravity CLI 1.5.20 join as seats
+  `copilot` and `agy`: `firstchair run --provider`, delegate and conductor
+  workers, leads, `doctor`, `auth check`, the console, and real usage read
+  from each CLI's own `/usage` screen with no prompt sent. Copilot workers
+  are denied shell, URLs and memory (and writes for read work). Antigravity
+  workers carry explicit deny rules, because a headless `agy` run acts
+  without asking even with an empty allow list. Copilot supports named
+  sign-ins; Antigravity uses its default sign-in only.
+- Antigravity's saved conversation for each run, and Copilot's empty
+  session for each usage probe, are removed afterwards.
+- `run_bounded` now allows up to 8 calls at once, so `doctor` probes all
+  five seats together.
 - Firstchair now measures its workers. Every delegate job and conductor
   part appends an outcome to `.firstchair/ledger/outcomes.jsonl`: provider,
   CLI version, requested and (for Claude Code) actual model, effort, prompt

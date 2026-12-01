@@ -12,6 +12,8 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, Input, Label, Select, Static, TextArea
 
+from .control import LEADS, WORKER_PROVIDERS
+
 CSS = """
 ConfirmModal, TextModal, ScoreForm, WorkerForm { align: center middle; background: $background 60%; }
 
@@ -41,6 +43,8 @@ ConfirmModal, TextModal, ScoreForm, WorkerForm { align: center middle; backgroun
 .form-error { color: $error; height: auto; }
 .modal-box Input, .modal-box Select { margin: 0; }
 .modal-box TextArea { height: 8; }
+.team-row { height: auto; }
+.team-row Checkbox { width: auto; margin-right: 1; }
 """
 
 
@@ -122,6 +126,7 @@ class ScoreRequest:
     name: str
     limit: int | None
     rotate: bool
+    team: tuple[str, ...] = WORKER_PROVIDERS
 
 
 class ScoreForm(ModalScreen["ScoreRequest | None"]):
@@ -135,7 +140,7 @@ class ScoreForm(ModalScreen["ScoreRequest | None"]):
         self._defaults = defaults
 
     def compose(self) -> ComposeResult:
-        lead = self._defaults.get("lead") if self._defaults.get("lead") in ("claude", "codex", "grok") else "claude"
+        lead = self._defaults.get("lead") if self._defaults.get("lead") in LEADS else "claude"
         with Vertical(classes="modal-box"):
             yield Label("Start a score", classes="modal-title")
             yield Static(
@@ -150,9 +155,14 @@ class ScoreForm(ModalScreen["ScoreRequest | None"]):
             yield Label("score name (also the board's folder)", classes="field-label")
             yield Input(placeholder="night-review", id="name")
             yield Label("lead seat", classes="field-label")
-            yield Select([(n, n) for n in ("claude", "codex", "grok")], value=lead, allow_blank=False, id="lead")
+            yield Select([(n, n) for n in LEADS], value=lead, allow_blank=False, id="lead")
             yield Label("parts at once (1-4, blank uses the score's limit)", classes="field-label")
             yield Input(placeholder="1", id="limit", type="integer")
+            yield Label("team: providers this score may use (the lead is always on it)", classes="field-label")
+            team = self._defaults.get("team") or WORKER_PROVIDERS
+            with Horizontal(classes="team-row"):
+                for provider in WORKER_PROVIDERS:
+                    yield Checkbox(provider, value=provider in team, id=f"team-{provider}")
             yield Checkbox("pick each part's account from real usage (--rotate-accounts)", id="rotate")
             yield Static("", id="error", classes="form-error")
             yield _buttons("Check", "go")
@@ -188,9 +198,10 @@ class ScoreForm(ModalScreen["ScoreRequest | None"]):
             limit = int(limit_text) if limit_text else None
         except ValueError:
             return self.show_error("Parts at once must be a number from 1 to 4.")
+        team = tuple(p for p in WORKER_PROVIDERS if self.query_one(f"#team-{p}", Checkbox).value)
         self.dismiss(ScoreRequest(
             Path(project), Path(score), str(self.query_one("#lead", Select).value), name, limit,
-            self.query_one("#rotate", Checkbox).value,
+            self.query_one("#rotate", Checkbox).value, team,
         ))
 
     def action_cancel(self) -> None:
@@ -229,7 +240,7 @@ class WorkerForm(ModalScreen["WorkerRequest | None"]):
             yield Label("project", classes="field-label")
             yield _project_select(self._projects, "project")
             yield Label("worker", classes="field-label")
-            yield Select([(n, n) for n in ("codex", "claude", "grok")], value="codex", allow_blank=False, id="provider")
+            yield Select([(n, n) for n in WORKER_PROVIDERS], value="codex", allow_blank=False, id="provider")
             yield Label("mode", classes="field-label")
             yield Select([("read: investigate, change nothing", "read"), ("write: edit on a branch", "write")],
                          value="read", allow_blank=False, id="mode")

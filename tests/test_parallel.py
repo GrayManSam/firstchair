@@ -25,11 +25,11 @@ class ParallelTests(unittest.TestCase):
         self.assertEqual(run_bounded([], limit=1), [])
         self.assertEqual(run_bounded((), limit=4), [])
 
-    def test_limit_outside_1_through_4_raises_value_error(self):
+    def test_limit_outside_1_through_8_raises_value_error(self):
         def unused() -> int:
             raise AssertionError("callable should not run")
 
-        for limit in (0, -1, 5, 99, True, False, 1.0, None):
+        for limit in (0, -1, 9, 99, True, False, 1.0, None):
             with self.subTest(limit=limit):
                 with self.assertRaises(ValueError):
                     run_bounded([unused], limit=limit)

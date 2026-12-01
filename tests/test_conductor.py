@@ -158,6 +158,27 @@ class ConductorTests(unittest.TestCase):
         part.update(extra)
         return part
 
+    def test_providers_limit_the_team_and_the_board_keeps_them(self):
+        score = self._score([self._part("one", "auto"), self._part("two", "auto")])
+        code, output, error = self._main("plan", "--lead", "claude", "--providers", "grok", "--score", score)
+        self.assertEqual(code, 0, error)
+        planned = json.loads(output)
+        self.assertEqual(planned["providers"], ["claude", "grok"])
+        self.assertEqual({part["provider"] for part in planned["parts"]}, {"grok"})
+        named = self._score([self._part("one", "codex")], "named.json")
+        code, _, error = self._main("plan", "--lead", "claude", "--providers", "grok", "--score", named)
+        self.assertEqual(code, 2)
+        self.assertIn("not in this run's providers", error)
+        # Alone, the lead's own provider does the work.
+        code, output, error = self._main(
+            "run", "--lead", "codex", "--providers", "codex", "--name", "solo", "--score", score,
+        )
+        self.assertEqual(code, 0, error)
+        summary = json.loads(output)
+        self.assertEqual(summary["providers"], ["codex"])
+        self.assertEqual({part["provider"] for part in summary["parts"]}, {"codex"})
+        self.assertEqual(self._board("solo")["providers"], ["codex"])
+
     def test_plan_resolves_self_auto_and_named_seats_without_starting_workers(self):
         score = self._score([
             self._part("own-notes", "self"),

@@ -36,7 +36,11 @@ from pathlib import Path
 
 from . import cswap, outcomes
 from .accounts import CREDENTIAL_OVERRIDES, HOME_VARIABLE, account_environment, list_profiles
+from .agy_json import agy_cached_tokens, forget_agy_conversation, parse_agy_json, parse_agy_result
 from .claude_json import parse_claude_json
+from .copilot_jsonl import forget_sessions as forget_copilot_sessions
+from .copilot_jsonl import parse_copilot_jsonl
+from .copilot_jsonl import parse_usage_file as parse_copilot_usage_file
 from .codex_jsonl import CodexUsage, parse_codex_jsonl
 from .provider import ProviderError
 from .quota import read_quota
@@ -46,15 +50,25 @@ from .sessions import SESSION_ENV, require_owner, resolve_session
 from .usage import parse_usage
 from .versions import check_version, read_version
 
-DESCRIPTION = "Dispatch a bounded task to a Codex, Claude Code, or Grok worker in a git worktree."
-PROVIDERS = ("codex", "claude", "grok")
-LEAD_NAMES = {"claude": "Claude Code", "codex": "Codex", "grok": "Grok Build"}
+DESCRIPTION = (
+    "Dispatch a bounded task to a Codex, Claude Code, Grok Build, GitHub Copilot or "
+    "Antigravity worker in a git worktree."
+)
+PROVIDERS = ("codex", "claude", "grok", "copilot", "agy")
+LEAD_NAMES = {
+    "claude": "Claude Code", "codex": "Codex", "grok": "Grok Build",
+    "copilot": "GitHub Copilot CLI", "agy": "Antigravity CLI",
+}
 # auto never selects the lead. self is the explicit request for the lead's own provider.
+# Copilot and Antigravity come after the first three seats, so adding them
+# changes no existing lead's first choice.
 WORKER_ORDER = {
     # Automatic write selection never picks Grok. See GROK_WRITE_REFUSAL.
-    "claude": {"read": ("grok", "codex"), "write": ("codex",)},
-    "codex": {"read": ("grok", "claude"), "write": ("claude",)},
-    "grok": {"read": ("codex", "claude"), "write": ("codex", "claude")},
+    "claude": {"read": ("grok", "codex", "copilot", "agy"), "write": ("codex", "copilot", "agy")},
+    "codex": {"read": ("grok", "claude", "copilot", "agy"), "write": ("claude", "copilot", "agy")},
+    "grok": {"read": ("codex", "claude", "copilot", "agy"), "write": ("codex", "claude", "copilot", "agy")},
+    "copilot": {"read": ("grok", "codex", "claude", "agy"), "write": ("codex", "claude", "agy")},
+    "agy": {"read": ("grok", "codex", "claude", "copilot"), "write": ("codex", "claude", "copilot")},
 }
 MODES = ("read", "write")
 GROK_WRITE_REFUSAL = (
@@ -75,7 +89,21 @@ SECRET_STORES = (
     ".local/share/keyrings", ".mozilla", ".config/google-chrome", ".config/chromium",
     ".local/state/firstchair/accounts",
 )
-PROVIDER_HOMES = {"codex": ".codex", "claude": ".claude", "grok": ".grok"}
+# Antigravity keeps its sign-in in both trees. Other seats lose both.
+PROVIDER_HOMES = {
+    "codex": (".codex",), "claude": (".claude",), "grok": (".grok",),
+    "copilot": (".copilot",), "agy": (".gemini", ".config/antigravity"),
+}
+# Copilot reads no prompt from stdin in prompt mode, and a task in argv shows in the
+# process list and is capped at 128 KiB, so the prompt points at a private file.
+COPILOT_PROMPT = "Your full instructions are in the file {path}. Read that file first and follow it."
+# Antigravity's own permission rules: deny wins over allow and over the user's
+# settings.json, and a headless run cannot ask. A read worker loses commands,
+# file writes, URLs and MCP tools; a write worker keeps file writes.
+AGY_DENY = {
+    "read": ["command(*)", "write_file(/)", "read_url(*)", "execute_url(*)", "mcp(*)"],
+    "write": ["command(*)", "read_url(*)", "execute_url(*)", "mcp(*)"],
+}
 REPLY_LIMIT = 20_000
 USAGE_LOG_LIMIT = 2 * 1024 * 1024
 # Delegation logs and run records never travel into a worker's worktree.
@@ -376,6 +404,9 @@ def build_command(job: Job, prompt_file: Path, reply_file: Path) -> tuple[list[s
         argv = [
             "codex", "--ask-for-approval", "never", "exec", "--ephemeral",
             "--sandbox", sandbox, "--cd", str(job.worktree), "--color", "never",
+            # No MCP servers, plugins (which bring their own) or apps: a worker uses file tools only.
+            "--config", "mcp_servers={}", "--config", "features.plugins=false",
+            "--config", "features.apps=false",
             "--json", "--output-last-message", str(reply_file),
         ]
         if job.model:
@@ -400,6 +431,40 @@ def build_command(job: Job, prompt_file: Path, reply_file: Path) -> tuple[list[s
             "--tools", tools,
             "--permission-mode", "acceptEdits" if editing else "dontAsk",
             "--permission-prompts", "none",
+        ]
+        if job.model:
+            argv += ["--model", job.model]
+        if job.effort:
+            argv += ["--effort", job.effort]
+        return argv, True
+
+    if job.provider == "copilot":
+        # Installed Copilot CLI 1.0.117 --help: -p runs one prompt and exits, and in
+        # -p a tool request no rule allows is denied. Deny rules win over every
+        # allow. Shell, URLs and memory are always denied; a read worker also loses
+        # writes. Built-in MCP servers are off and the folder is not trusted, so its
+        # workspace MCP servers and hooks do not load.
+        argv = [
+            "copilot", "-p", COPILOT_PROMPT.format(path=prompt_file),
+            "--output-format", "json", "--no-auto-update", "--no-color", "--disable-builtin-mcps",
+            "--no-ask-user", "--disallow-temp-dir", "--add-dir", str(prompt_file.parent),
+            "--usage-output-file", str(prompt_file.parent / "usage.json"),
+            "--deny-tool", "shell", "--deny-tool", "url", "--deny-tool", "memory",
+        ]
+        argv += ["--allow-tool", "write"] if job.mode == "write" else ["--deny-tool", "write"]
+        if job.model:
+            argv += ["--model", job.model]
+        if job.effort:
+            argv += ["--reasoning-effort", job.effort]
+        return argv, False
+
+    if job.provider == "agy":
+        # Installed Antigravity CLI 1.5.20 --help: the prompt comes on stdin, and
+        # --settings applies settings.json keys for this run only.
+        settings = {"permissions": {"allow": [], "deny": AGY_DENY[job.mode]}}
+        argv = [
+            "agy", "--output-format", "json", "--disable-slash-commands",
+            "--settings", json.dumps(settings, separators=(",", ":")),
         ]
         if job.model:
             argv += ["--model", job.model]
@@ -571,6 +636,34 @@ def read_claude_reply(runtime_dir: Path) -> tuple[str, CodexUsage, str | None]:
     return parsed.text, parsed.usage, parsed.model
 
 
+def read_structured_reply(job: Job, runtime_dir: Path) -> tuple[str, CodexUsage, str | None, dict[str, int]]:
+    """Copilot's or Antigravity's reply, usage, model and cache split, from the versioned parser."""
+    try:
+        version_result = subprocess.run(
+            VERSION_COMMANDS[job.provider], capture_output=True, timeout=5, check=True, text=True,
+        )
+        version = read_version(job.provider, version_result.stdout)
+        output = (runtime_dir / "stdout.log").read_bytes()
+        if len(output) > USAGE_LOG_LIMIT:
+            raise ProviderError("malformed_response")
+        if job.provider == "copilot":
+            usage_path = runtime_dir / "usage.json"
+            raw = usage_path.read_bytes() if usage_path.is_file() else None
+            parsed = parse_copilot_jsonl(output, version=version, returncode=0, usage_file=raw)
+            _, cached = parse_copilot_usage_file(raw)
+        else:
+            parsed = parse_agy_json(output, version=version, returncode=0)
+            cached = agy_cached_tokens(parse_agy_result(output))
+    except (OSError, ValueError, subprocess.SubprocessError, ProviderError):
+        raise ProviderError("malformed_response") from None
+    cache: dict[str, int] = {}
+    usage = parsed.usage
+    if usage.provenance == "measured" and usage.input_tokens is not None and cached is not None:
+        # Both count cached input inside input_tokens, as Codex does.
+        cache = {"cached_input_tokens": min(cached, usage.input_tokens), "total_input_tokens": usage.input_tokens}
+    return parsed.text, usage, parsed.model, cache
+
+
 def worker_usage(job: Job, returncode: int | None, runtime_dir: Path) -> CodexUsage:
     """Report only telemetry recognized by the versioned offline parser."""
     if job.provider == "grok" and returncode == 0:
@@ -646,7 +739,7 @@ def cache_split(job: Job, usage: CodexUsage, runtime_dir: Path) -> dict[str, int
     ``total_input_tokens`` is everything sent, cache included, so runs can be
     compared across providers that count cached input differently.
     """
-    if usage.provenance != "measured" or usage.input_tokens is None:
+    if usage.provenance != "measured" or usage.input_tokens is None or job.provider not in CACHE_FIELDS:
         return {}
     result = _final_result(job, runtime_dir)
     reported = result.get("usage") if result else None
@@ -670,6 +763,22 @@ def cache_split(job: Job, usage: CodexUsage, runtime_dir: Path) -> dict[str, int
     }
 
 
+def _cli_home(provider: str, env: dict[str, str], home: Path) -> Path:
+    """The directory this worker may keep. Never the user's whole home.
+
+    Antigravity's variable is ``HOME``. A default sign-in still has the real
+    home, and binding that back would cover the secret-store mounts. A named
+    sign-in replaces ``HOME`` with its private directory, which is kept.
+    """
+    variable = HOME_VARIABLE.get(provider, "")
+    raw = env.get(variable) if variable else None
+    if raw:
+        path = Path(raw).expanduser().resolve()
+        if path != home:
+            return path
+    return home / PROVIDER_HOMES[provider][0]
+
+
 def confinement(job: Job, hidden: list[str], env: dict[str, str]) -> list[str]:
     """A bubblewrap prefix that hides the lead's other files from a worker.
 
@@ -684,12 +793,14 @@ def confinement(job: Job, hidden: list[str], env: dict[str, str]) -> list[str]:
     if bwrap is None:
         raise DelegateError("--confine needs bubblewrap (bwrap) on PATH")
     home = Path.home().resolve()
-    own_home = env.get(HOME_VARIABLE[job.provider])
-    keep = {job.worktree.resolve()}
-    keep.add(Path(own_home).expanduser().resolve() if own_home else home / PROVIDER_HOMES[job.provider])
+    keep = {job.worktree.resolve(), _cli_home(job.provider, env, home)}
     main = state_root(job.repo).resolve()
     targets = [main, *(home / store for store in SECRET_STORES)]
-    targets += [home / folder for name, folder in PROVIDER_HOMES.items() if name != job.provider]
+    targets += [
+        home / folder
+        for name, folders in PROVIDER_HOMES.items() if name != job.provider
+        for folder in folders
+    ]
     for linked in git(job.repo, "worktree", "list", "--porcelain").splitlines():
         if linked.startswith("worktree "):
             targets.append(Path(linked.removeprefix("worktree ")))
@@ -802,6 +913,34 @@ def select_worker(provider: str, lead: str, mode: str) -> str:
     return select_route(provider, lead, mode)[0]
 
 
+TEAM_VARIABLE = "FIRSTCHAIR_PROVIDERS"
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def parse_team(lead: str, value: str | None) -> frozenset[str] | None:
+    """The providers this lead may use, from ``--providers`` or $FIRSTCHAIR_PROVIDERS.
+
+    A comma-separated list of provider names, or ``all``. The lead is always on
+    its own team, so ``--providers claude`` with lead ``claude`` is a solo lead
+    whose workers are more Claude Code processes. None means every provider.
+    """
+    if value is None:
+        value = os.environ.get(TEAM_VARIABLE) or None
+    if value is None or value.strip().lower() == "all":
+        return None
+    names = [name.strip().lower() for name in value.split(",") if name.strip()]
+    unknown = sorted(set(names) - set(PROVIDERS))
+    if unknown or not names:
+        raise DelegateError(
+            f"--providers takes names from {', '.join(PROVIDERS)}, or all"
+            + (f"; unknown: {', '.join(unknown)}" if unknown else "")
+        )
+    return frozenset({*names, lead})
+
+
 @dataclass(frozen=True)
 class Evidence:
     """What ``auto`` routing reads: the ledger, and whether it may explore."""
@@ -813,22 +952,33 @@ class Evidence:
 def select_route(
     provider: str, lead: str, mode: str, *, kind: str | None = None, name: str | None = None,
     evidence: Evidence | None = None, avoid: frozenset[str] = frozenset(),
+    team: frozenset[str] | None = None,
 ) -> tuple[str, dict[str, object] | None]:
     """Pick a worker and say why. Only ``auto`` has a choice to explain.
 
     ``auto`` keeps the static order until the ledger has enough judged runs,
     then ranks the installed candidates by their measured acceptance.
     ``avoid`` removes providers, such as the one whose work a review part checks.
+    ``team`` limits every choice to the providers the person picked. When no
+    other provider is left, ``auto`` runs the lead's own provider, the same as
+    seat ``self``, so a solo lead still gets workers.
     """
     if provider != "auto":
+        if team is not None and provider not in team:
+            raise DelegateError(f"{provider} is not in this run's providers ({', '.join(sorted(team))})")
         if shutil.which(provider) is None:
             raise DelegateError(f"{provider} is not on PATH")
         return provider, None
     order = [
         candidate for candidate in WORKER_ORDER[lead][mode]
-        if candidate not in avoid and shutil.which(candidate) is not None
+        if candidate not in avoid and (team is None or candidate in team)
+        and shutil.which(candidate) is not None
     ]
     if not order:
+        # Grok writes are never chosen automatically: they need --allow-grok-write and seat self.
+        fallback = lead not in avoid and not (lead == "grok" and mode == "write")
+        if fallback and (team is None or lead in team) and shutil.which(lead) is not None:
+            return lead, {"rule": "self", "kind": kind}
         raise DelegateError(f"no eligible {mode} worker for {LEAD_NAMES[lead]} is on PATH")
     if evidence is None or not evidence.events:
         return order[0], {"rule": "static", "kind": kind}
@@ -850,6 +1000,7 @@ def resolve_seat(seat: str, lead: str, mode: str, *, allow_grok_write: bool = Fa
 def resolve_route(
     seat: str, lead: str, mode: str, *, allow_grok_write: bool = False, kind: str | None = None,
     name: str | None = None, evidence: Evidence | None = None, avoid: frozenset[str] = frozenset(),
+    team: frozenset[str] | None = None,
 ) -> tuple[str, dict[str, object] | None]:
     """``resolve_seat`` with the routing reason for an ``auto`` seat."""
     reason = None
@@ -863,7 +1014,7 @@ def resolve_route(
         raise DelegateError(f"unknown seat {seat}")
     else:
         provider, reason = select_route(
-            seat, lead, mode, kind=kind, name=name, evidence=evidence, avoid=avoid,
+            seat, lead, mode, kind=kind, name=name, evidence=evidence, avoid=avoid, team=team,
         )
     if provider == "grok" and mode == "write" and allow_grok_write is not True:
         raise DelegateError(GROK_WRITE_REFUSAL)
@@ -874,6 +1025,8 @@ VERSION_COMMANDS = {
     "codex": ["codex", "--version"],
     "claude": ["claude", "--version"],
     "grok": ["grok", "--no-auto-update", "--version"],
+    "copilot": ["copilot", "--version"],
+    "agy": ["agy", "--version"],
 }
 _versions: dict[tuple[str, str], str | None] = {}
 
@@ -1020,6 +1173,7 @@ def _resolve(
             evidence=load_evidence(repo, not getattr(args, "no_explore", False))
             if args.provider == "auto" else None,
             avoid=frozenset(getattr(args, "avoid", None) or ()),
+            team=parse_team(args.lead, _text(getattr(args, "providers", None))),
         )
     if getattr(args, "rotate_accounts", False):
         if args.profile is not None:
@@ -1231,18 +1385,35 @@ def launch_job(
                     argv, prompt_file if use_stdin else None, job, runtime_dir, env, stop,
                     private=choice.account.profile is not None,
                 )
+                if provider == "agy" and not keep_logs:
+                    # Antigravity saves each headless run as a conversation; drop this one.
+                    with contextlib.suppress(OSError):
+                        log = runtime_dir / "stdout.log"
+                        if log.stat().st_size <= USAGE_LOG_LIMIT:
+                            forget_agy_conversation("agy", env, log.read_bytes())
+                if provider == "copilot" and not keep_logs:
+                    # Copilot saves each run as a session for its working folder,
+                    # which here is this job's own worktree.
+                    forget_copilot_sessions(env, str(job.worktree), empty_only=False)
                 usage = worker_usage(job, code, runtime_dir)
                 reply = ""
                 accepted = code == 0
+                structured: dict[str, int] | None = None
                 if code == 0 and provider == "claude":
                     try:
                         reply, usage, model_used = read_claude_reply(runtime_dir)
                     except ProviderError:
                         accepted = False
+                elif code == 0 and provider in {"copilot", "agy"}:
+                    # As for Claude, only the versioned parser accepts a reply.
+                    try:
+                        reply, usage, model_used, structured = read_structured_reply(job, runtime_dir)
+                    except ProviderError:
+                        accepted = False
                 elif code == 0:
                     reply = extract_reply(job, reply_file, runtime_dir)
                 if accepted:
-                    cache = cache_split(job, usage, runtime_dir)
+                    cache = structured if structured is not None else cache_split(job, usage, runtime_dir)
                 if not accepted:
                     # The logs go with the temporary directory. Keep the end for diagnosis.
                     with contextlib.suppress(OSError):
@@ -1801,6 +1972,11 @@ def configure_parser(root: argparse.ArgumentParser) -> None:
     run.add_argument("provider", choices=(*PROVIDERS, "auto", "self"))
     run.add_argument("--lead", choices=LEAD_NAMES, default="claude",
                      help="Agent running the lead session (default: claude)")
+    run.add_argument(
+        "--providers", metavar="LIST",
+        help="Providers this lead may use, comma-separated, or all; the lead is always included "
+        f"(default: ${TEAM_VARIABLE}, else all)",
+    )
     run.add_argument("task", nargs="?", help="Task text, or '-' to read stdin")
     run.add_argument("--mode", choices=MODES, default="read")
     run.add_argument("--name", help="Job name; also the worktree and branch suffix")

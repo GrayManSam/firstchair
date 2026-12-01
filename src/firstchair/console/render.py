@@ -420,3 +420,40 @@ def monitor(snap: Snapshot, version: str, width: int, palette: Palette, *, show_
             text.append("\n" if i == 1 else "\n\n")
         text.append(block)
     return text
+
+
+SETUP_STEPS = {
+    "install": "install it",
+    "update": "this version is not supported",
+    "check": "press c to check",
+    "sign-in": "press l to sign in",
+    "test": "press t for a test prompt",
+    "ready": "ready",
+}
+
+
+def setup_line(status: object, in_team: bool, palette: Palette) -> Text:
+    """One provider in the setup view: team mark, name, version, sign-in, test, next step."""
+    from .control import SetupStatus
+
+    assert isinstance(status, SetupStatus)
+    text = Text(no_wrap=True, overflow="ellipsis")
+    text.append("◆ " if in_team else "◇ ", style=palette.accent if in_team else palette.muted)
+    text.append(f"{AVATARS[status.provider].label if status.provider in AVATARS else status.provider:<12}",
+                style=provider_style(status.provider, palette))
+
+    def mark(ok: bool | None, label: str) -> None:
+        symbol, style = ("✓", palette.ok) if ok else ("·", palette.muted) if ok is None else ("✗", palette.crit)
+        text.append(f"  {symbol} {label}", style=style)
+
+    mark(status.installed if status.contract is not None else None, "installed")
+    if status.installed:
+        version = status.version or "?"
+        mark(status.supported if status.contract is not None else None, f"v{version}")
+        mark(status.signed_in, "signed in")
+        mark(None if status.test is None else status.test == "ok", "tested")
+    step = status.next_step
+    text.append(f"   {SETUP_STEPS[step]}", style=palette.ok if step == "ready" else palette.warn)
+    if status.detail:
+        text.append(f" · {status.detail}", style=palette.muted)
+    return text

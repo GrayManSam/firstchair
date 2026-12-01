@@ -103,7 +103,8 @@ class LivePolicyTests(unittest.TestCase):
         argv, use_stdin = build_command("codex", None, prompt_file)
         self.assertTrue(use_stdin)
         self.assertEqual(argv[argv.index("--sandbox") + 1], "read-only")
-        self.assertEqual(argv[argv.index("--config") + 1], "mcp_servers={}")
+        configs = {argv[i + 1] for i, flag in enumerate(argv) if flag == "--config"}
+        self.assertEqual(configs, {"mcp_servers={}", "features.plugins=false", "features.apps=false"})
 
         for directory, tools in [(None, ""), (workspace, "Read,Grep,Glob")]:
             with self.subTest(workspace=directory):

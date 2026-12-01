@@ -4,7 +4,7 @@
 
 # Firstchair
 
-**One conductor for Codex, Claude Code and Grok Build.**
+**One conductor for Codex, Claude Code, Grok Build, GitHub Copilot and Antigravity.**
 
 Firstchair runs the AI coding assistants you already use as one team. It
 can have one model plan, a second review and the first finish. It can split
@@ -37,8 +37,9 @@ sign-in. There's no new service and no API keys.
 
 You need Python 3.12 or newer and at least one of
 [Codex CLI](https://github.com/openai/codex),
-[Claude Code](https://docs.claude.com/en/docs/claude-code) or Grok Build,
-installed and signed in.
+[Claude Code](https://docs.claude.com/en/docs/claude-code), Grok Build,
+[GitHub Copilot CLI](https://github.com/github/copilot-cli) or Antigravity CLI
+(`agy`), installed and signed in.
 
 ```sh
 # with the console (recommended)
@@ -83,8 +84,9 @@ The menu below opens full views and the things the console can do:
 
 | Action | What happens |
 | --- | --- |
-| Start a score | Pick a score file, name and lead. The console checks it the way `conduct run` would, shows every part, and starts it only after you confirm |
-| Dispatch a worker | Type a task, choose Codex, Claude Code or Grok, read or write. Open the job later to read its reply |
+| Set up providers (`p`) | One row per assistant: installed, a supported version, signed in, tested. Enter does the next step: it points you to the install page, hands the terminal to the assistant's own sign-in, or sends one tiny test prompt after you confirm. Checking sends no prompt. Space picks your default team for new scores |
+| Start a score | Pick a score file, name, lead and team. The console checks it the way `conduct run` would, shows every part, and starts it only after you confirm |
+| Dispatch a worker | Type a task, choose Codex, Claude Code, Grok, Copilot or Antigravity, read or write. Open the job later to read its reply |
 | Cancel a score | Stops the running parts after you confirm. Finished parts keep their results |
 | Resume a score | Continues a score whose conductor died, without re-running completed parts |
 | Clear a cooldown | Lets a resting account be used again |
@@ -159,6 +161,20 @@ firstchair delegate finish parser-test --delete-branch
 `auto` picks a worker for you based on who leads, and `self` starts another
 copy of the lead's own assistant.
 
+**Your choice of lead and team.** Any of the five assistants can lead
+(`--lead claude|codex|grok|copilot|agy`), and `--providers` picks which of
+them it may use: one, some or all five. The lead is always on the team. A
+lead on its own still gets workers: they're more copies of itself, and it
+reviews its own work. Those self-reviews don't count toward a provider's
+measured quality, since a model tends to miss its own mistakes. Use two or
+more providers when the review matters. Set `FIRSTCHAIR_PROVIDERS=claude,agy` to make a team
+your default.
+
+```sh
+firstchair conduct run --lead agy --providers agy --name solo --score score.json
+firstchair conduct run --lead grok --providers claude,copilot --name trio --score score.json
+```
+
 **A score** is a JSON file of up to eight parts. The conductor runs them
 one at a time, or up to four at once with `--limit`. It stops starting new
 parts after a failure. A part can read an earlier part's reply with
@@ -217,6 +233,8 @@ point (`--account-switch-percent`, default 90), before the provider refuses.
 | Claude Code | Session (5-hour) and all-models weekly windows | Claude Code's own `/usage`, read from a private terminal session with your hooks, plugins and MCP servers switched off. No prompt is sent |
 | Claude Code via claude-swap | 5-hour and 7-day windows | `cswap list --json`. No prompt is sent |
 | Grok Build | Weekly (and any other) limit with its reset time | Grok's own `/usage`, read from a private terminal session. No prompt is sent. A reading is kept 15 minutes, since each takes a few seconds |
+| GitHub Copilot CLI | Monthly plan, plus session and weekly rows when shown | Copilot's own `/usage`, read the same way. No prompt is sent |
+| Antigravity CLI | Weekly limit of the model group in use | Antigravity's own `/usage`, read the same way. No prompt is sent. Antigravity uses its default sign-in only; named sign-ins are not supported yet |
 
 `firstchair auth usage` shows where every account stands, and
 `firstchair auth clear-cooldown` ends a rest early. The console shows the
@@ -239,7 +257,13 @@ way you use more than one.
 
 - **Review runs are read-only.** Codex runs in its read-only sandbox,
   Claude Code gets only Read, Grep and Glob, and Grok gets only its
-  read-only tools. MCP servers are switched off for all three.
+  read-only tools. Copilot is denied shell, writes, URLs and memory, and
+  Antigravity gets explicit deny rules for commands, writes, URLs and MCP.
+  MCP servers are switched off for all of them.
+- **Antigravity needs deny rules.** In a headless run `agy` acts without
+  asking, even with an empty allow list, and inherits the commands your own
+  Antigravity settings pre-approve. Firstchair always passes deny rules. If
+  you script `agy` yourself, add your own.
 - **No keys are passed along.** Assistants get a minimal environment and
   use their own sign-in. Firstchair never opens a credential file.
 - **Clean stops.** On a timeout, a cancel or Ctrl-C, the whole process

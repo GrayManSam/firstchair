@@ -8,10 +8,41 @@ requested, reviews the results, and integrates verified changes. Use the
 | --- | --- | --- |
 | Claude Code | Grok Build, then Codex | Codex |
 | Codex | Grok Build, then Claude Code | Claude Code |
-| Grok Build | Codex, then Claude Code | Codex, then Claude Code |
+| Grok Build | Codex, then Claude Code, Copilot, Antigravity | Codex, then Claude Code, Copilot, Antigravity |
+| GitHub Copilot CLI | Grok Build, then Codex, Claude Code, Antigravity | Codex, then Claude Code, Antigravity |
+| Antigravity CLI | Grok Build, then Codex, Claude Code, Copilot | Codex, then Claude Code, Copilot |
 
-`auto` does not select the lead. `self` is the explicit request for the
-lead's own provider.
+Claude Code and Codex fall back to Copilot and then Antigravity after the
+providers listed. Once the outcome ledger has enough judged runs, `auto`
+ranks these candidates by evidence instead of this order.
+
+`self` is the explicit request for the lead's own provider. `auto` prefers
+another provider, but when none is installed or allowed it runs the lead's
+own (reported as routing rule `self`), so a lead working alone still gets
+workers. A Grok write task is never chosen this way.
+
+### Choose the lead and the team
+
+Any of the five can lead: pass `--lead claude|codex|grok|copilot|agy`.
+`--providers` picks which providers that lead may use, from one to all
+five. The lead is always included, so `--providers claude` with
+`--lead claude` is a solo lead whose workers are more Claude Code
+processes. `auto` and named seats stay inside the team, and a named seat
+outside it is refused. A team of the lead alone reviews its own work, as
+if every review part set `same_family`. A model checking its own provider's
+work tends to miss its own mistakes, so such a review (solo, or with
+`same_family`) still decides whether a fix part runs, but the ledger files
+it as a `self-review`: it is never a verdict, never steers `auto`, and
+`firstchair stats` counts it separately as `self_reviewed`. Use at least two
+providers when the review matters. Set `FIRSTCHAIR_PROVIDERS` in your
+shell to make a team the default; `--providers all` overrides it for one
+command. A score's board saves the team, and `conduct resume` keeps it.
+
+```sh
+firstchair delegate run auto --lead agy --providers agy "Map the parser"      # solo
+firstchair conduct run --lead grok --providers claude --name pair --score score.json  # two of five
+export FIRSTCHAIR_PROVIDERS=claude,codex,agy                                   # default team
+```
 
 ### Grok write workers need an explicit flag
 

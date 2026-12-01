@@ -11,12 +11,35 @@ import sys
 import tempfile
 from pathlib import Path
 
-HOME_VARIABLE = {"codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR", "grok": "GROK_HOME"}
+from .redaction import _is_secret_name
+
+# Antigravity CLI has no variable for its config home, but it keeps its sign-in
+# and state under $HOME (~/.gemini and ~/.config/antigravity), so a named
+# Antigravity sign-in gets a private HOME of its own, with the XDG folders in it.
+HOME_VARIABLE = {
+    "codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR", "grok": "GROK_HOME", "copilot": "COPILOT_HOME",
+    "agy": "HOME",
+}
+XDG_INSIDE_HOME = {
+    "XDG_CONFIG_HOME": ".config", "XDG_DATA_HOME": ".local/share",
+    "XDG_STATE_HOME": ".local/state", "XDG_CACHE_HOME": ".cache",
+}
 LOGIN = {
     "codex": ("codex", "login"),
     "claude": ("claude", "auth", "login", "--claudeai"),
     "grok": ("grok", "login"),
+    "copilot": ("copilot", "login"),
+    # Antigravity has no login command: its own session asks for terms and sign-in on first run.
+    "agy": ("agy",),
 }
+LOGIN_HINTS = {
+    "agy": "Antigravity opens its own session. Accept the terms, sign in, then quit it (Ctrl+C).",
+}
+# Each CLI's own flag for a device-code sign-in over SSH.
+DEVICE_AUTH = {"codex": "--device-auth", "grok": "--device-auth", "copilot": "--device-code"}
+# Checked through the account panel of the CLI's own /usage screen, which needs
+# a working sign-in and sends no prompt.
+USAGE_CHECKED = ("copilot", "agy")
 CLAUDE_PROBE = (
     "claude", "-p", "Reply with exactly FIRSTCHAIR_SMOKE_OK. Do not use any tools.",
     "--tools", "", "--setting-sources", "", "--no-session-persistence",
@@ -27,10 +50,13 @@ CHECK = {
     "claude": ("claude", "auth", "status", "--json"),
     "grok": ("grok", "--no-auto-update", "-p", "Reply exactly FIRSTCHAIR_AUTH_OK. Use no tools.",
              "--output-format", "plain", "--tools", "", "--no-subagents"),
+    "copilot": (),
+    "agy": (),
 }
 CREDENTIAL_OVERRIDES = {
     "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
     "CLAUDE_CODE_OAUTH_TOKEN", "XAI_API_KEY", "GROK_API_KEY",
+    "COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN", "GEMINI_API_KEY", "GOOGLE_API_KEY",
 }
 PROFILE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 
@@ -86,9 +112,18 @@ def account_environment(provider: str, name: str, *, create: bool = False) -> di
             key: value for key, value in cswap.environment().items()
             if key not in CREDENTIAL_OVERRIDES
         }
+    if provider not in HOME_VARIABLE:
+        raise ValueError(f"{provider} has no named sign-ins yet; it uses its default sign-in")
     home = profile_home(provider, name, create=create)
-    env = {key: value for key, value in os.environ.items() if key not in CREDENTIAL_OVERRIDES}
+    # Login uses this environment as-is. Drop credential files as well as API keys,
+    # or a named sign-in inherits the lead's GOOGLE_APPLICATION_CREDENTIALS.
+    env = {
+        key: value for key, value in os.environ.items()
+        if key not in CREDENTIAL_OVERRIDES and not _is_secret_name(key)
+    }
     env.update({HOME_VARIABLE[provider]: str(home)})
+    if HOME_VARIABLE[provider] == "HOME":
+        env.update({name: str(home / folder) for name, folder in XDG_INSIDE_HOME.items()})
     return env
 
 
@@ -139,7 +174,9 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     login = commands.add_parser("login", help="Sign in through the provider CLI")
     login.add_argument("provider", choices=LOGIN)
     login.add_argument("profile")
-    login.add_argument("--device-auth", action="store_true", help="Use device-code sign-in over SSH (Codex and Grok)")
+    login.add_argument(
+        "--device-auth", action="store_true", help="Use device-code sign-in over SSH (Codex, Grok and Copilot)",
+    )
     check = commands.add_parser("check", help="Check a login without printing account information")
     check.add_argument("provider", choices=CHECK)
     check.add_argument("profile", nargs="?")
@@ -196,8 +233,16 @@ def execute(args: argparse.Namespace) -> int:
         if shutil.which(provider) is None:
             raise ValueError(f"{provider} is not installed")
         login = args.auth_command == "login"
-        if login and args.device_auth and provider == "claude":
-            raise ValueError("Claude Code uses its native sign-in URL and browser code over SSH")
+        if login and args.device_auth and provider not in DEVICE_AUTH:
+            raise ValueError(f"{provider} uses its native sign-in URL and browser code over SSH")
+        if not login and provider in USAGE_CHECKED:
+            if args.probe:
+                raise ValueError("--probe is available for Claude Code")
+            from .quota import read_quota
+
+            ready = read_quota(provider, args.profile) is not None
+            print(json.dumps({"provider": provider, "status": "authenticated" if ready else "unverified"}))
+            return int(not ready)
         if login and not sys.stdin.isatty():
             raise ValueError("open a terminal to complete the provider's interactive sign-in")
         probe = not login and args.probe
@@ -206,7 +251,9 @@ def execute(args: argparse.Namespace) -> int:
         env = account_environment(provider, args.profile, create=login) if args.profile is not None else None
         with tempfile.TemporaryDirectory(prefix="firstchair-auth-") as cwd:
             if login:
-                command = (*LOGIN[provider], "--device-auth") if args.device_auth else LOGIN[provider]
+                if provider in LOGIN_HINTS:
+                    print(LOGIN_HINTS[provider], file=sys.stderr)
+                command = (*LOGIN[provider], DEVICE_AUTH[provider]) if args.device_auth else LOGIN[provider]
                 return int(subprocess.run(command, cwd=cwd, env=env, umask=0o077).returncode != 0)
             result = subprocess.run(
                 CLAUDE_PROBE if probe else CHECK[provider], cwd=cwd, env=env,

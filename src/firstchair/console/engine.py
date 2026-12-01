@@ -561,7 +561,7 @@ def seats() -> tuple[Seat, ...]:
     offline = {seat.provider: seat for seat in seats_offline()}
     probed = run_bounded(
         [lambda name=name: probe(name) if offline[name].installed else offline[name] for name in PROVIDERS],
-        limit=3,
+        limit=len(PROVIDERS),
     )
     return tuple(probed)
 
