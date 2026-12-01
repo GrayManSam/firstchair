@@ -11,6 +11,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from .redaction import _is_secret_name
+
 # Antigravity CLI has no variable for its config home, but it keeps its sign-in
 # and state under $HOME (~/.gemini and ~/.config/antigravity), so a named
 # Antigravity sign-in gets a private HOME of its own, with the XDG folders in it.
@@ -113,7 +115,12 @@ def account_environment(provider: str, name: str, *, create: bool = False) -> di
     if provider not in HOME_VARIABLE:
         raise ValueError(f"{provider} has no named sign-ins yet; it uses its default sign-in")
     home = profile_home(provider, name, create=create)
-    env = {key: value for key, value in os.environ.items() if key not in CREDENTIAL_OVERRIDES}
+    # Login uses this environment as-is. Drop credential files as well as API keys,
+    # or a named sign-in inherits the lead's GOOGLE_APPLICATION_CREDENTIALS.
+    env = {
+        key: value for key, value in os.environ.items()
+        if key not in CREDENTIAL_OVERRIDES and not _is_secret_name(key)
+    }
     env.update({HOME_VARIABLE[provider]: str(home)})
     if HOME_VARIABLE[provider] == "HOME":
         env.update({name: str(home / folder) for name, folder in XDG_INSIDE_HOME.items()})

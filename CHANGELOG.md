@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Setup sign-in runs the provider's own login. `firstchair auth login` still
+  needs a profile name.
+- A confined Antigravity worker keeps `~/.gemini`, not the whole home.
+  Other seats also lose `~/.config/antigravity`. Named sign-in drops
+  credential-file variables such as `GOOGLE_APPLICATION_CREDENTIALS`.
 - A Codex turn that fails because the account is out of credits or usage is
   reported as `rate_limited`. The setup test says "out of usage or credits".
   The provider's own message is not kept. Other Codex failures stay

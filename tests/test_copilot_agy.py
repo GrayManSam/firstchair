@@ -353,9 +353,17 @@ class AccountTests(unittest.TestCase):
         for key in ("GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN"):
             self.assertNotIn(key, env)
 
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_agy_login_drops_google_credential_files(self):
+        with mock.patch.dict("os.environ", {
+            "GOOGLE_APPLICATION_CREDENTIALS": "/tmp/key.json",
+            "GEMINI_API_KEY": "k",
+            "SOME_PASSWORD": "secret-value",
+        }), mock.patch.object(accounts, "profile_home", return_value=Path("/state/agy/work")):
+            env = accounts.account_environment("agy", "work")
+        self.assertNotIn("GOOGLE_APPLICATION_CREDENTIALS", env)
+        self.assertNotIn("GEMINI_API_KEY", env)
+        self.assertNotIn("SOME_PASSWORD", env)
+        self.assertEqual(env["HOME"], "/state/agy/work")
 
 
 class TeamTests(unittest.TestCase):
@@ -427,3 +435,7 @@ class TeamTests(unittest.TestCase):
         providers = [row["provider"] for row in planned["parts"]]
         self.assertEqual(len(set(providers)), 2)
         self.assertTrue(set(providers) <= {"claude", "copilot"})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -439,10 +439,21 @@ def check_setup(provider: str, previous: SetupStatus | None = None) -> SetupStat
 
 
 def login_argv(provider: str) -> list[str]:
-    """``firstchair auth login PROVIDER``, run in the foreground with the console suspended."""
+    """The provider CLI's own sign-in for the default account.
+
+    Setup checks that default account. ``firstchair auth login`` needs a
+    profile name and exits before any sign-in.
+    """
     if provider not in WORKER_PROVIDERS:
         raise ControlError(f"unknown provider {provider}")
-    return [*_firstchair(), "auth", "login", provider]
+    from ..accounts import LOGIN
+    return list(LOGIN[provider])
+
+
+def login_hint(provider: str) -> str:
+    """What to tell the operator before Antigravity's own sign-in opens."""
+    from ..accounts import LOGIN_HINTS
+    return LOGIN_HINTS.get(provider, "")
 
 
 def test_provider(provider: str) -> tuple[str, str]:

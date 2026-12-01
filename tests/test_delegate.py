@@ -657,6 +657,51 @@ class DelegateTests(unittest.TestCase):
         for kept in (worktree, home / ".codex", self.repo / ".git"):
             self.assertIn(str(kept.resolve()), tail)
         self.assertEqual(argv[-2:], ["--die-with-parent", "--"])
+
+    def test_agy_confine_keeps_its_tree_and_hides_the_other_antigravity_store(self):
+        home = self.temp / "home"
+        for folder in (".ssh", ".gemini", ".config/antigravity", ".codex"):
+            (home / folder).mkdir(parents=True)
+        worktree = self.temp / "worktrees" / "repo" / "n"
+        worktree.mkdir(parents=True)
+        profile = self.temp / "profile"
+        agy = delegate.Job(
+            provider="agy", mode="read", name="n", repo=self.repo, worktree=worktree,
+            log_dir=Path("/l"), timeout=1,
+        )
+        codex = delegate.Job(
+            provider="codex", mode="read", name="n", repo=self.repo, worktree=worktree,
+            log_dir=Path("/l"), timeout=1,
+        )
+
+        def binds(argv: list[str]) -> list[tuple[str, str]]:
+            found = []
+            index = 0
+            while index < len(argv) - 2:
+                if argv[index] == "--bind":
+                    found.append((argv[index + 1], argv[index + 2]))
+                    index += 3
+                else:
+                    index += 1
+            return found
+
+        with mock.patch.object(delegate.Path, "home", return_value=home), \
+                mock.patch.object(delegate.shutil, "which", return_value="/fake/bwrap"):
+            default = delegate.confinement(agy, [str(self.temp)], {"HOME": str(home)})
+            named = delegate.confinement(agy, [], {"HOME": str(profile)})
+            other = delegate.confinement(codex, [], {})
+        default_pairs = list(zip(default, default[1:]))
+        self.assertIn(("--tmpfs", str((home / ".ssh").resolve())), default_pairs)
+        self.assertNotIn((str(home.resolve()), str(home.resolve())), binds(default))
+        self.assertIn(
+            (str((home / ".gemini").resolve()), str((home / ".gemini").resolve())),
+            binds(default),
+        )
+        other_pairs = list(zip(other, other[1:]))
+        self.assertIn(("--tmpfs", str((home / ".gemini").resolve())), other_pairs)
+        self.assertIn(("--tmpfs", str((home / ".config/antigravity").resolve())), other_pairs)
+        self.assertNotIn(("--tmpfs", str((home / ".codex").resolve())), other_pairs)
+        self.assertNotIn(("--tmpfs", str((home / ".gemini").resolve())), list(zip(named, named[1:])))
         with mock.patch.object(delegate.shutil, "which", side_effect=lambda name, **_: None if name == "bwrap" else "/x"):
             code, _, error = self._main("run", "codex", "x", "--name", "nobwrap", "--confine")
         self.assertEqual(code, 2)

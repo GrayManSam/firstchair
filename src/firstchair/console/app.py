@@ -706,13 +706,16 @@ class FirstchairConsole(App):
             self.notify(f"Install {provider} first: {control.INSTALL_HINTS[provider]}", severity="warning")
             return
         argv = control.login_argv(provider)
+        hint = control.login_hint(provider)
         try:
             with self.suspend():
                 print(f"\nSigning in to {provider}. Finish its sign-in; the console comes back after.\n",
                       flush=True)
+                if hint:
+                    print(hint, flush=True)
                 code = subprocess.run(argv, check=False).returncode
         except Exception as error:  # noqa: BLE001 - suspend is unsupported in some terminals
-            self.notify(f"Could not hand over the terminal ({error}). Run: firstchair auth login {provider}",
+            self.notify(f"Could not hand over the terminal ({error}). Run: {' '.join(argv)}",
                         severity="warning", timeout=10)
             return
         if code != 0:

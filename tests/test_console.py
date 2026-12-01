@@ -625,8 +625,11 @@ class SetupControlTest(unittest.TestCase):
         with mock.patch.object(live.LiveProvider, "ask", side_effect=ProviderError("authorization_failed")):
             self.assertEqual(control.test_provider("claude")[0], "authorization_failed")
 
-    def test_login_runs_firstchair_auth_login(self):
-        self.assertEqual(control.login_argv("agy")[-3:], ["auth", "login", "agy"])
+    def test_login_runs_the_providers_own_sign_in(self):
+        self.assertEqual(control.login_argv("agy"), ["agy"])
+        self.assertEqual(control.login_argv("codex"), ["codex", "login"])
+        self.assertIn("terms", control.login_hint("agy").lower())
+        self.assertEqual(control.login_hint("codex"), "")
         with self.assertRaises(control.ControlError):
             control.login_argv("gemini")
 

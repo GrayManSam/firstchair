@@ -89,8 +89,10 @@ SECRET_STORES = (
     ".local/share/keyrings", ".mozilla", ".config/google-chrome", ".config/chromium",
     ".local/state/firstchair/accounts",
 )
+# Antigravity keeps its sign-in in both trees. Other seats lose both.
 PROVIDER_HOMES = {
-    "codex": ".codex", "claude": ".claude", "grok": ".grok", "copilot": ".copilot", "agy": ".gemini",
+    "codex": (".codex",), "claude": (".claude",), "grok": (".grok",),
+    "copilot": (".copilot",), "agy": (".gemini", ".config/antigravity"),
 }
 # Copilot reads no prompt from stdin in prompt mode, and a task in argv shows in the
 # process list and is capped at 128 KiB, so the prompt points at a private file.
@@ -761,6 +763,22 @@ def cache_split(job: Job, usage: CodexUsage, runtime_dir: Path) -> dict[str, int
     }
 
 
+def _cli_home(provider: str, env: dict[str, str], home: Path) -> Path:
+    """The directory this worker may keep. Never the user's whole home.
+
+    Antigravity's variable is ``HOME``. A default sign-in still has the real
+    home, and binding that back would cover the secret-store mounts. A named
+    sign-in replaces ``HOME`` with its private directory, which is kept.
+    """
+    variable = HOME_VARIABLE.get(provider, "")
+    raw = env.get(variable) if variable else None
+    if raw:
+        path = Path(raw).expanduser().resolve()
+        if path != home:
+            return path
+    return home / PROVIDER_HOMES[provider][0]
+
+
 def confinement(job: Job, hidden: list[str], env: dict[str, str]) -> list[str]:
     """A bubblewrap prefix that hides the lead's other files from a worker.
 
@@ -775,12 +793,14 @@ def confinement(job: Job, hidden: list[str], env: dict[str, str]) -> list[str]:
     if bwrap is None:
         raise DelegateError("--confine needs bubblewrap (bwrap) on PATH")
     home = Path.home().resolve()
-    own_home = env.get(HOME_VARIABLE.get(job.provider, ""))
-    keep = {job.worktree.resolve()}
-    keep.add(Path(own_home).expanduser().resolve() if own_home else home / PROVIDER_HOMES[job.provider])
+    keep = {job.worktree.resolve(), _cli_home(job.provider, env, home)}
     main = state_root(job.repo).resolve()
     targets = [main, *(home / store for store in SECRET_STORES)]
-    targets += [home / folder for name, folder in PROVIDER_HOMES.items() if name != job.provider]
+    targets += [
+        home / folder
+        for name, folders in PROVIDER_HOMES.items() if name != job.provider
+        for folder in folders
+    ]
     for linked in git(job.repo, "worktree", "list", "--porcelain").splitlines():
         if linked.startswith("worktree "):
             targets.append(Path(linked.removeprefix("worktree ")))
