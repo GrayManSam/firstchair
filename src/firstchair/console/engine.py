@@ -78,7 +78,8 @@ class Score:
 
     @property
     def done(self) -> int:
-        return sum(1 for part in self.parts if part.status == "completed")
+        # A part its condition skipped is done, like a completed one.
+        return sum(1 for part in self.parts if part.status in {"completed", "skipped"})
 
     @property
     def running(self) -> bool:

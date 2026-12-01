@@ -745,7 +745,11 @@ class DelegateTests(unittest.TestCase):
         (worktree / "later.txt").unlink()
         code, out, error = self._main("finish", "taken", "--delete-branch")
         self.assertEqual(code, 0, error)
-        self.assertEqual(json.loads(out), {"name": "taken", "removed": True, "branch_deleted": True})
+        finished = json.loads(out)
+        self.assertEqual(finished["branch_deleted"], True)
+        # The lead's feature worktree holds the edits exactly, so the work was kept.
+        self.assertEqual(finished["verdict"]["verdict"], "accepted")
+        self.assertEqual(finished["verdict"]["compared_with"], "worktree feature-tree")
         self.assertEqual(self._git("branch", "--list", "delegate/taken"), "")
 
 

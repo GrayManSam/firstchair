@@ -295,6 +295,149 @@ providers.
 Automatic account selection, quota-based retries, and model optimization
 require provider contracts and policy beyond the dispatcher's PATH check.
 
+## Measure every worker
+
+Firstchair records each finished delegate job and conductor part in
+`.firstchair/ledger/outcomes.jsonl` in the main checkout: provider, CLI
+version, the model asked for and, where the provider reports it, the model
+used, effort, prompt template, kind of work, mode, status, wall time,
+tokens, account, and for write work the files and lines changed. It never
+records the task, the reply, the diff or file paths. Design and research:
+[measured orchestration](engineering/measured-orchestration.md).
+
+Say what kind of work a part is with `--kind` on `delegate run` or `"kind"`
+on a part: `design`, `implement`, `fix`, `test`, `review`, `research` or
+`docs`. Routing and the report compare like with like by kind.
+
+### Verdicts record themselves
+
+Whether the work was good is a verdict: `accepted`, `revised` or `rejected`.
+Firstchair records them from what it already sees, so nobody has to
+remember to:
+
+| Judge | When | Verdict |
+| --- | --- | --- |
+| Merge | `delegate finish` of a write job | Compares the worker's version of each file it changed with the lead's checkouts and with HEAD, `main`, `master` and `origin/HEAD`. Every file exactly as the worker left it is accepted. At least 30% of the worker's added lines kept is revised. Less than that is rejected only when `--delete-branch` drops the branch; otherwise it waits, because the work may not be merged yet. Edits the lead took with `delegate apply` are never rejected |
+| Review | A review part ends | A part with `"kind": "review"` that ends with `Verdict: clean` (accepted) or `Verdict: changes needed` (revised) judges the part it follows or builds on. A `Findings: N` line just above records the confirmed defect count |
+| Grade | `--grade`, or `"grade": true` on a part | A read worker from another provider grades a read reply and ends with `Grade: accepted`, `revised` or `rejected`. This starts a second worker. The grader's own run is recorded with source `grade` and never counts as evidence about the grader |
+| Lead | `firstchair delegate verdict NAME accepted\|revised\|rejected [--tests pass\|fail] [--findings N]` | The lead's own word |
+
+A stronger judge stands over a weaker one whatever the order: lead, then
+merge, then review, then grade. Only a reply's last line counts as its
+verdict or grade, so a verdict quoted or taken back earlier does not decide.
+It is read from the whole reply, even when the printed reply is cut short.
+A merge verdict counts only lines the worker added that the file did not
+already have, so moved code is not mistaken for kept work, and it is written
+only after `--delete-branch` has deleted the branch.
+
+Tests are recorded separately. `--check COMMAND` (or `"check"` on a part or
+in `defaults`) runs the lead's test command in the worktree after a write
+worker finishes and records `pass` or `fail`. It runs outside the worker's
+sandbox, like `prepare`, after the worker's edits are counted. Untracked
+files the check creates (coverage data, caches) are removed afterwards.
+
+```sh
+firstchair delegate run codex --mode write --kind fix --name parser \
+  --check "PYTHONPATH=src python -m unittest discover -s tests" --path src/firstchair/parser.py "Fix ..."
+firstchair stats --kind fix            # by provider, model, effort and kind
+firstchair stats --source bench        # bench runs only
+```
+
+`firstchair stats` prints every group's run count, completion, acceptance,
+revision and test pass rates with 95% Wilson intervals, who judged them,
+reworked runs, runs with edits outside their declared paths, and median wall
+time and tokens. A group with fewer than 5 judged runs is marked not
+comparable.
+
+`--path` (repeatable) or `"paths"` declares where a write worker may edit.
+Edits elsewhere are reported as `out_of_scope` and counted in the ledger.
+
+`--prompt-template concise-1` (or `"prompt"`) sends a shorter worker prompt
+with the same rules. The default is `standard-1`. The template ID is
+recorded, so the two can be compared per seat.
+
+### Routing from evidence
+
+`auto` keeps the fixed order above until some candidate has 5 judged runs
+of the same kind and mode, on the installed CLI's major.minor line, asking
+for no model, and on the provider's latest reported model. Then the
+candidate with the best lower bound of its acceptance interval wins, ties
+going to the fixed order. One `auto` part in ten goes to the least measured
+other candidate so new models get measured. Which parts explore comes from a
+hash of the part's name and today's UTC date, so a plan and a run on the same
+day agree and a name used daily does not always explore or never. `--no-explore` or a score's `"explore": false`
+turns that off. The reason for each choice is in the summary, the plan and
+the board (`routing`). The conductor resolves each seat once, when it plans
+the score.
+
+### Score rules for teams of workers
+
+- Two write parts may run at once only when both declare `paths` that do
+  not overlap. One file has one writer at a time, because agents that split
+  edits to the same files do markedly worse.
+- A review part never runs on the provider whose work it checks. An `auto`
+  reviewer is steered away from it, and a named one is refused unless the
+  part sets `"same_family": true`.
+
+New part fields:
+
+| Field | What it does |
+| --- | --- |
+| `kind` | The kind of work, for the ledger and routing |
+| `paths` | Paths a write part may edit |
+| `context` | `reply` (default) or `diff`: a follow-up reads the earlier write part's edits as a quoted diff. The write part's worktree is enough, so it may have completed in an earlier run |
+| `builds_on` | An earlier write part. The conductor commits that part's edits on its `delegate/NAME` branch, as `delegate collect` would, and starts this part from it. Excludes `base` |
+| `when` | `changes-needed`: run only when the review this part follows asked for changes. Otherwise it is `skipped`, and so is every part that follows or builds on it. A skipped part counts as done |
+| `same_family` | Let a review part run on the provider it checks |
+| `prompt`, `check`, `grade` | As `--prompt-template`, `--check` and `--grade`. These may also go in `defaults` |
+
+### Presets
+
+A score can name a preset in place of its parts:
+
+```json
+{"preset": "fanout-read", "name": "survey", "task": "Where does startup time go?",
+ "seats": ["codex", "grok", "claude"], "kind": "research"}
+```
+
+```json
+{"preset": "build-review-fix", "name": "parser", "task": "Fix the parser bug in ...",
+ "rounds": 1, "build": {"seat": "codex", "paths": ["src/firstchair"],
+ "check": "PYTHONPATH=src python -m unittest discover -s tests"},
+ "review": {"seat": "auto"}}
+```
+
+- `fanout-read` asks one question of up to four seats at once.
+- `build-review` has the build seat write (`NAME-build`), then a reviewer
+  from another provider read its diff and its code (`NAME-review`).
+- `build-review-fix` adds `NAME-fix` on the build seat after each review that
+  asks for changes, and a final review of the last fix. `rounds` is 1 or 2.
+  A clean review skips the rest. Merge the last completed write part's branch:
+  it holds the build's edits and every fix.
+
+`build`, `review` and `fix` take a `seat` and the usual part options. The
+review asks for the `Findings:` and `Verdict:` lines, so its verdict is
+recorded on the part it checked.
+
+### Bench
+
+`firstchair bench` measures seats on fixed tasks with tests the worker never
+sees. A suite is a directory of tasks. Each holds `task.json` (`task`,
+`check`, optional `kind` and `timeout`), a `repo/` to start from, and an
+optional `hidden/` copied over the worker's edits before `check` runs.
+
+```sh
+firstchair bench plan --suite bench/ --seat codex --seat claude:claude-sonnet-5-5:high --repeat 3 --judge grok
+firstchair bench run  --suite bench/ --seat codex --seat claude:claude-sonnet-5-5:high --repeat 3 --judge grok --yes
+```
+
+Every seat runs every task `--repeat` times in a throwaway repository.
+With `--judge`, a read worker of a third provider compares each pair of
+edits in both orders, and a pick that flips with the order is a tie. A judge
+never judges a pair that includes its own provider. Bench runs use real
+quota, so `bench run` starts nothing without `--yes`. Results go to the
+ledger with source `bench`, apart from everyday work.
+
 ## Pick a worker's account from real usage
 
 Add `--rotate-accounts` to `firstchair delegate run` or to `firstchair

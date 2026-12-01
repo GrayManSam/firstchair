@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- Firstchair now measures its workers. Every delegate job and conductor
+  part appends an outcome to `.firstchair/ledger/outcomes.jsonl`: provider,
+  CLI version, requested and (for Claude Code) actual model, effort, prompt
+  template, kind of work, status, wall time, tokens and edit counts, never
+  task text, replies or paths. Verdicts record themselves: from the merge
+  at `delegate finish`, from a review part's `Verdict:` line, from an
+  opt-in grader of another provider (`--grade`), or from the lead with
+  `delegate verdict`, which wins. `--check` runs the project's tests on a
+  write worker's edits and records the result. `firstchair stats` reports
+  it all by provider, model, effort and kind with sample sizes and Wilson
+  intervals.
+- `auto` seats route from that evidence once a candidate has 5 judged runs
+  on the same CLI line and model, explore one part in ten, and say why.
+- Scores gain `kind`, `paths`, `context: "diff"`, `builds_on`, `when`,
+  `same_family`, `prompt`, `check` and `grade`, and the presets
+  `fanout-read`, `build-review` and `build-review-fix`. Two write parts run
+  together only with paths that do not overlap, and a review never runs on
+  the provider whose work it checks. A part skipped by its condition is
+  `skipped`.
+- `firstchair bench` measures seats on fixed tasks with hidden tests,
+  repeated runs and a pairwise judge that compares in both orders. It
+  starts nothing without `--yes`.
+- `--prompt-template concise-1` sends a shorter worker prompt with the same
+  rules, so prompt styles can be compared per seat.
+
 - The README opens with a pixel-art banner: an avatar for each agent seat
   and the Firstchair conductor on the podium. `docs/assets/make_banner.py`
   draws it with Pillow.
