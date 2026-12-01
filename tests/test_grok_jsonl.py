@@ -2,7 +2,7 @@ import json
 import unittest
 from dataclasses import asdict, fields
 
-from firstchair.grok_jsonl import GrokFrame, parse_grok_jsonl, validate_grok_jsonl
+from firstchair.grok_jsonl import GrokFrame, grok_failure, parse_grok_jsonl, validate_grok_jsonl
 from firstchair.provider import ProviderError
 from firstchair.usage import Reply, Usage
 
@@ -139,3 +139,21 @@ class GrokTurnBreakTests(unittest.TestCase):
         )
         reply = parse_grok_jsonl(output, version="1.0.77", returncode=0)
         self.assertEqual(reply.text, "Reading the file.\n\nThe plan is sound.")
+
+
+class GrokFailureTests(unittest.TestCase):
+    # Shaped like Grok Build 1.0.77 run with an empty GROK_HOME, message shortened.
+    SIGNED_OUT = json.dumps({"type": "error", "message": "Not signed in. To authenticate without a browser, run:\n  grok login --device-code"}).encode() + b"\n"
+
+    def test_a_missing_sign_in_is_an_authorization_failure(self):
+        self.assertEqual(grok_failure(self.SIGNED_OUT), "authorization_failed")
+        with self.assertRaises(ProviderError) as caught:
+            parse_grok_jsonl(self.SIGNED_OUT, version="1.0.77", returncode=1)
+        self.assertEqual(str(caught.exception), "authorization_failed")
+
+    def test_other_failures_stay_provider_exit(self):
+        for output in (b"", b"not json", json.dumps({"type": "error", "message": "boom"}).encode(),
+                       json.dumps({"type": "text", "message": "Not signed in"}).encode()):
+            with self.subTest(output=output):
+                self.assertEqual(grok_failure(output), "provider_exit")
+

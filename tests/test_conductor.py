@@ -25,6 +25,22 @@ args = sys.argv[1:]
 if args == ["--version"]:
     print("codex-cli 0.170.0")
     sys.exit(0)
+if args[:1] == ["app-server"]:
+    # Answers the two requests Firstchair sends to find the default model.
+    for line in sys.stdin:
+        message = json.loads(line)
+        if message.get("id") != 2:
+            continue
+        if message["method"] == "config/read":
+            result = {"config": {"model": os.environ.get("FAKE_CODEX_CONFIG_MODEL")}}
+        elif message["method"] == "model/list":
+            result = {"data": [{"id": "codex-other-fixture", "isDefault": False},
+                               {"id": os.environ.get("FAKE_CODEX_DEFAULT", "codex-default-fixture"), "isDefault": True}]}
+        else:
+            sys.exit(1)
+        print(json.dumps({"id": 2, "result": result}), flush=True)
+        sys.exit(0)
+    sys.exit(0)
 prompt = sys.stdin.read()
 cwd = Path(args[args.index("--cd") + 1])
 reply = Path(args[args.index("--output-last-message") + 1])

@@ -8,6 +8,28 @@ from .usage import Reply, parse_usage
 from .versions import check_version
 
 SUPPORTED_VERSION = "1.0.77"
+# Grok Build 1.0.77 with no sign-in prints one ``{"type": "error"}`` object
+# whose message starts "Not signed in", in both JSON and streaming-json modes.
+NOT_SIGNED_IN = "not signed in"
+
+
+def grok_failure(output: bytes) -> str:
+    """A failed run's cause as a code. The provider's message is never kept."""
+    try:
+        text = output.decode("utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        return "provider_exit"
+    for line in text.split("\n"):
+        if '"error"' not in line:
+            continue
+        try:
+            event = load_json(line)
+        except (ValueError, RecursionError):
+            continue
+        message = event.get("message") if isinstance(event, dict) and event.get("type") == "error" else None
+        if isinstance(message, str) and message.lower().startswith(NOT_SIGNED_IN):
+            return "authorization_failed"
+    return "provider_exit"
 
 
 @dataclass(frozen=True)
@@ -52,7 +74,7 @@ def parse_grok_jsonl(output: bytes, *, version: str, returncode: int) -> Reply:
     """Extract a reply from one successful, already bounded invocation."""
     check_version("grok", version)
     if returncode != 0:
-        raise ProviderError("provider_exit")
+        raise ProviderError(grok_failure(output))
     events = _read_events(output, allow_blank_lines=False)
     if any(event["type"] == "error" for event in events):
         raise ProviderError("provider_turn_failed")

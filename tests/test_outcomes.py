@@ -27,6 +27,22 @@ args = sys.argv[1:]
 if args == ["--version"]:
     print("codex-cli 0.170.0")
     sys.exit(0)
+if args[:1] == ["app-server"]:
+    # Answers the two requests Firstchair sends to find the default model.
+    for line in sys.stdin:
+        message = json.loads(line)
+        if message.get("id") != 2:
+            continue
+        if message["method"] == "config/read":
+            result = {"config": {"model": os.environ.get("FAKE_CODEX_CONFIG_MODEL")}}
+        elif message["method"] == "model/list":
+            result = {"data": [{"id": "codex-other-fixture", "isDefault": False},
+                               {"id": os.environ.get("FAKE_CODEX_DEFAULT", "codex-default-fixture"), "isDefault": True}]}
+        else:
+            sys.exit(1)
+        print(json.dumps({"id": 2, "result": result}), flush=True)
+        sys.exit(0)
+    sys.exit(0)
 prompt = sys.stdin.read()
 cwd = Path(args[args.index("--cd") + 1])
 if os.environ.get("FAKE_PROMPTS"):
@@ -279,9 +295,21 @@ class LedgerTests(Fixture):
         with mock.patch.dict(os.environ, {"FAKE_GROK_EXTRA": json.dumps(bad)}):
             self.assertEqual(self._delegate("run", "grok", "x", "--name", "grok-unproven")[0], 0)
         self.assertIsNone(self._run("grok-unproven")["model_used"])
-        # Codex reports no model, so the ledger says so instead of guessing.
+        # Codex names no model. Its default is a best guess, kept out of model_used.
         self.assertEqual(self._delegate("run", "codex", "x", "--name", "nomodel")[0], 0)
-        self.assertIsNone(self._run("nomodel")["model_used"])
+        run = self._run("nomodel")
+        self.assertIsNone(run["model_used"])
+        self.assertEqual((run["model_expected"], run["model_source"]), ("codex-default-fixture", "codex_default"))
+        self.assertEqual(outcomes.model_label(run), "default")
+        with mock.patch.dict(os.environ, {"FAKE_CODEX_CONFIG_MODEL": "codex-config-fixture"}):
+            self.assertEqual(self._delegate("run", "codex", "x", "--name", "configured")[0], 0)
+        self.assertEqual(self._run("configured")["model_expected"], "codex-config-fixture")
+        self.assertEqual(self._delegate("run", "codex", "x", "--name", "asked", "--model", "codex-asked")[0], 0)
+        run = self._run("asked")
+        self.assertEqual((run["model_used"], run["model_expected"], run["model_source"]),
+                         (None, "codex-asked", "requested"))
+        # Claude names its own model, so it gets no guess beside it.
+        self.assertNotIn("model_expected", self._run("which"))
 
 
 class MergeVerdictTests(Fixture):
@@ -324,6 +352,16 @@ class MergeVerdictTests(Fixture):
         code, out, error = self._delegate("finish", "dropped", "--delete-branch", "--force")
         self.assertEqual(code, 0, error)
         self.assertEqual(self._run("dropped")["verdict"], "rejected")
+
+    def test_discarded_work_is_removed_and_left_unjudged(self):
+        self._write_job("trial")
+        code, out, error = self._delegate("finish", "trial", "--discard")
+        self.assertEqual(code, 0, error)
+        result = json.loads(out)
+        self.assertEqual((result["discarded"], result["branch_deleted"]), (True, True))
+        self.assertNotIn("verdict", result)
+        self.assertNotIn("verdict", self._run("trial"))
+        self.assertEqual(self._git("branch", "--list", "delegate/trial").strip(), "")
 
     def test_a_lead_verdict_is_never_replaced_at_finish(self):
         self._write_job("decided")

@@ -96,8 +96,12 @@ The conductor starts another Grok process when the seat is `self`.
       record `unknown`.
 - [x] Confirm Claude Code's `modelUsage` field on a real host run, and read
       Grok Build's model from the same `modelUsage` map in its JSON result.
-- [ ] Read the model used from Codex and Antigravity. Neither names one in
-      its output (Codex 0.172.0, Antigravity 1.5.21).
+- [x] Record a best-guess model for Codex and Antigravity, kept apart from
+      `model_used`: a requested model, or Codex's default from `app-server`.
+- [ ] Read the model Codex and Antigravity actually used, if a later CLI
+      version names it in its output.
+- [ ] Recognize Grok, Copilot and Antigravity out-of-usage output, and
+      Copilot and Antigravity refused sign-ins, once each has been seen.
 - [x] Report outcomes by provider, model, effort and kind, with sample sizes
       and intervals (`firstchair stats`).
 - [ ] Show the report in the console.

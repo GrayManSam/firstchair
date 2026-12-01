@@ -24,6 +24,22 @@ args = sys.argv[1:]
 if args == ["--version"]:
     print("codex-cli " + os.environ.get("FAKE_CODEX_VERSION", "0.170.0"))
     sys.exit(0)
+if args[:1] == ["app-server"]:
+    # Answers the two requests Firstchair sends to find the default model.
+    for line in sys.stdin:
+        message = json.loads(line)
+        if message.get("id") != 2:
+            continue
+        if message["method"] == "config/read":
+            result = {"config": {"model": os.environ.get("FAKE_CODEX_CONFIG_MODEL")}}
+        elif message["method"] == "model/list":
+            result = {"data": [{"id": "codex-other-fixture", "isDefault": False},
+                               {"id": os.environ.get("FAKE_CODEX_DEFAULT", "codex-default-fixture"), "isDefault": True}]}
+        else:
+            sys.exit(1)
+        print(json.dumps({"id": 2, "result": result}), flush=True)
+        sys.exit(0)
+    sys.exit(0)
 prompt = sys.stdin.read()
 cwd = Path(args[args.index("--cd") + 1])
 if "FAKE_WORKER_DUMP" in os.environ:
@@ -830,6 +846,15 @@ class DelegateTests(unittest.TestCase):
         entry = json.loads(ledger_file.read_text())["accounts"]["codex"]
         self.assertEqual(entry["last_error"], "authorization_failed")
         self.assertGreater(entry["cooldown_until"], time.time())
+
+    def test_a_signed_out_grok_worker_is_an_authorization_failure(self):
+        runtime = self.temp / "runtime"
+        runtime.mkdir()
+        (runtime / "stdout.log").write_bytes(
+            b'{"type":"error","message":"Not signed in. Run grok login."}\n')
+        self.assertEqual(delegate.worker_failure("grok", 1, runtime), "authorization_failed")
+        self.assertEqual(delegate.worker_failure("copilot", 1, runtime), "provider_exit")
+        self.assertEqual(delegate.worker_failure("grok", 0, runtime), "malformed_response")
 
     def test_rotation_cools_the_account_that_ran_out(self):
         from firstchair.accounts import account_environment

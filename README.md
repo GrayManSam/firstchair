@@ -27,6 +27,7 @@ sign-in. There's no new service and no API keys.
 - [The console](#the-console)
 - [Get a reviewed answer](#get-a-reviewed-answer)
 - [Run a team of workers](#run-a-team-of-workers)
+- [What each assistant can do](#what-each-assistant-can-do)
 - [Accounts and usage](#accounts-and-usage)
 - [Safety and privacy](#safety-and-privacy)
 - [Command reference](#command-reference)
@@ -124,7 +125,7 @@ empty temporary folder.
 
 | Option | Effect |
 | --- | --- |
-| `--reviewer codex\|claude\|grok` | Who reviews. Defaults to the lead |
+| `--reviewer codex\|claude\|grok\|copilot\|agy` | Who reviews. Defaults to the lead |
 | `--fallback PROVIDER[:PROFILE]` | Who takes over when an earlier seat runs out of usage. Repeatable |
 | `--rotate-accounts` | Use every named sign-in and pick the one with the most room for each stage |
 | `--profile NAME`, `--reviewer-profile NAME` | Use a named sign-in |
@@ -156,7 +157,19 @@ firstchair delegate list
 firstchair delegate diff parser-test             # look at the edits
 firstchair delegate collect parser-test          # commit them on their branch
 firstchair delegate finish parser-test --delete-branch
+firstchair delegate finish trial-run --discard    # throw a trial away unjudged
 ```
+
+`finish` judges a write job by what you kept: merged work counts as
+accepted, a deleted unmerged branch as rejected. That record steers `auto`
+later. Use `--discard` for work that was never meant to be kept, such as a
+trial run. It removes the worktree and branch and records no verdict.
+`firstchair delegate verdict NAME accepted|revised|rejected` sets the
+verdict yourself and outranks the automatic one.
+
+A failed worker names its cause in a `failure` field: `rate_limited`,
+`authorization_failed`, `provider_exit` or `malformed_response`. The
+provider's own message is never kept.
 
 `auto` picks a worker for you based on who leads, and `self` starts another
 copy of the lead's own assistant.
@@ -205,9 +218,41 @@ reasoning effort, a setup command such as installing test dependencies,
 and confinement that hides your other files from the worker. The
 [orchestration guide](docs/orchestration.md) covers all of it.
 
-A Grok write worker can run terminal commands with network access, so it's
-refused unless you pass `--allow-grok-write`. Delegation uses your real
-logins and quota.
+Grok write workers need `--allow-grok-write`
+([why](#what-each-assistant-can-do)). Delegation uses your real logins and
+quota.
+
+## What each assistant can do
+
+All five can lead, review, run read and write workers, report measured
+token usage, read their real account usage without a prompt, and rotate
+across named sign-ins. Each worker command passes a requested model and
+reasoning effort through to the assistant's own flags. These were checked
+with real runs on Codex 0.172.0, Claude Code 2.1.333, Grok Build 1.0.77,
+Copilot CLI 1.0.117 and Antigravity 1.5.21. Where they differ:
+
+| | Codex | Claude Code | Grok Build | Copilot CLI | Antigravity |
+| --- | --- | --- | --- | --- | --- |
+| Write workers | yes | yes | with `--allow-grok-write` | yes | yes |
+| Model it ran, from its own output | no | yes | yes | yes | no |
+| Model it should have run (best guess) | requested, else its default | | | | requested |
+| Out-of-usage failure recognized | yes | yes | not yet | not yet | not yet |
+| Refused sign-in recognized | yes | yes | yes | not yet | not yet |
+
+- **Grok writes are opt-in.** A Grok write worker can run terminal
+  commands with network access, so it's refused unless you pass
+  `--allow-grok-write`. Read workers are confined to read-only tools.
+- **Model names.** The outcome ledger's `model_used` holds only a model the
+  assistant named in its own output. Codex and Antigravity name none, so
+  Firstchair records a best guess apart from it, in `model_expected` with
+  `model_source`: `requested` when you asked for a model (both refuse a
+  model they don't know), or `codex_default`, the default Codex reports
+  through `codex app-server`. Stats and `auto` routing never count a guess
+  as the model used.
+- **"Not yet"** means nobody has seen that assistant's error for the case,
+  so Firstchair reports `provider_exit` instead of guessing. Copilot and
+  Antigravity also find a sign-in outside their home folder, so an empty
+  named sign-in doesn't reproduce the error.
 
 ## Accounts and usage
 
@@ -234,7 +279,7 @@ point (`--account-switch-percent`, default 90), before the provider refuses.
 | Claude Code via claude-swap | 5-hour and 7-day windows | `cswap list --json`. No prompt is sent |
 | Grok Build | Weekly (and any other) limit with its reset time | Grok's own `/usage`, read from a private terminal session. No prompt is sent. A reading is kept 15 minutes, since each takes a few seconds |
 | GitHub Copilot CLI | Monthly plan, plus session and weekly rows when shown | Copilot's own `/usage`, read the same way. No prompt is sent |
-| Antigravity CLI | Weekly limit of the model group in use | Antigravity's own `/usage`, read the same way. No prompt is sent. Antigravity uses its default sign-in only; named sign-ins are not supported yet |
+| Antigravity CLI | Weekly limit of the model group in use | Antigravity's own `/usage`, read the same way. No prompt is sent. A named sign-in gets a private home folder, because `agy` keeps its sign-in under the home directory |
 
 `firstchair auth usage` shows where every account stands, and
 `firstchair auth clear-cooldown` ends a rest early. An account rests after
@@ -305,7 +350,7 @@ sessions can read them.
 | What | Where |
 | --- | --- |
 | Runs, score boards, job records | `.firstchair/` in the project (Git-ignored) |
-| Worker outcomes and verdicts | `.firstchair/ledger/outcomes.jsonl` in the project, counts and names only |
+| Worker outcomes and verdicts | `.firstchair/ledger/outcomes.jsonl` in the project: counts, names, versions and models, never task or reply text |
 | Worker worktrees | `~/.cache/firstchair/worktrees/PROJECT/` |
 | Named sign-ins and the usage ledger | `~/.local/state/firstchair/` |
 | Console settings, logs and replies of work it started | `~/.local/state/firstchair/console/`, readable only by you |
@@ -329,4 +374,4 @@ Firstchair was called TriadMux. The `triadmux` command still works for one
 more release.
 
 MIT licensed. Firstchair is independent and not affiliated with OpenAI,
-Anthropic or xAI.
+Anthropic, xAI, GitHub or Google.

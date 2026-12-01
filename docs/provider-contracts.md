@@ -250,9 +250,33 @@ recorded `claude-opus-5-5` this way on 2026-12-01.
 Grok Build 1.0.77's `--output-format json` result carries the same
 `modelUsage` map (`"grok-4.7-build": {"outputTokens": N, ...}`). A delegate
 or conduct worker reads it with the same rule, only after the result's
-`usage` passed the version-gated parser. Codex `exec --json` 0.172.0 and
-Antigravity 1.5.21's JSON result name no model, so their runs record the
-model used as `unknown`.
+`usage` passed the version-gated parser.
+
+Codex `exec --json` 0.172.0 and Antigravity 1.5.21's JSON and stream-json
+output name no model, so `model_used` stays empty for them. A completed
+run records a best guess in `model_expected` and `model_source` instead:
+
+- `requested`: the run passed `--model`. Both CLIs refuse a model they do
+  not know (Codex fails the turn with "not supported"; Antigravity returns
+  `status: ERROR` with "invalid model selection"), so a completed run used
+  a model by that name.
+- `codex_default`: no model was requested. `codex app-server` answers
+  `config/read` (with the worker's folder as `cwd`) with the configured
+  `model`, or null. When it is null, `model/list` marks one entry
+  `isDefault: true`. On 0.172.0 that was `gpt-6.2-sol`, the model the plain
+  `codex exec` header named. No prompt is sent. Anything malformed records
+  no guess.
+
+Antigravity marks no default in `agy models` or its settings, so a run
+without a requested model records no guess.
+
+Grok Build 1.0.77 with no sign-in exits 1 and prints one JSON object,
+`{"type":"error","message":"Not signed in. ..."}`, in both JSON and
+streaming-json modes. A message starting "Not signed in" is
+`authorization_failed`. No Grok out-of-usage output has been seen, so other
+failures stay `provider_exit`. Copilot CLI 1.0.117 and Antigravity 1.5.21
+still answered with an empty home folder (their sign-in is found outside
+it), so their refusal output has not been captured either.
 
 ### Grok Build 1.0.77
 
