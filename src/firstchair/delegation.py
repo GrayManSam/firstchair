@@ -402,6 +402,9 @@ def build_command(job: Job, prompt_file: Path, reply_file: Path) -> tuple[list[s
         argv = [
             "codex", "--ask-for-approval", "never", "exec", "--ephemeral",
             "--sandbox", sandbox, "--cd", str(job.worktree), "--color", "never",
+            # No MCP servers, plugins (which bring their own) or apps: a worker uses file tools only.
+            "--config", "mcp_servers={}", "--config", "features.plugins=false",
+            "--config", "features.apps=false",
             "--json", "--output-last-message", str(reply_file),
         ]
         if job.model:

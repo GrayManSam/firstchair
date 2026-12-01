@@ -8,7 +8,7 @@ one inside the compatible range in `src/firstchair/versions.py`.
 
 | Provider | Verified | Command | Prompt |
 | --- | --- | --- | --- |
-| Codex CLI | 0.170.0, 0.171.0 | `codex --ask-for-approval never exec --ephemeral --sandbox read-only --skip-git-repo-check --color never --config mcp_servers={} --json -` | stdin |
+| Codex CLI | 0.170.0, 0.171.0 | `codex --ask-for-approval never exec --ephemeral --sandbox read-only --skip-git-repo-check --color never --config mcp_servers={} --config features.plugins=false --config features.apps=false --json -` | stdin |
 | Claude Code | 2.1.328, 2.1.329 | `claude -p --output-format json --no-session-persistence --setting-sources "" --strict-mcp-config --mcp-config '{"mcpServers":{}}' --tools TOOLS --permission-mode dontAsk` | stdin |
 | Grok Build | 1.0.77 | `grok --no-auto-update --prompt-file FILE --output-format streaming-json --no-subagents --disable-web-search --sandbox workspace --permission-mode dontAsk --tools TOOLS --deny mcp__* --deny Edit --deny Write --deny Bash --deny WebFetch` | file |
 | GitHub Copilot CLI | 1.0.117 | `copilot -p "…instructions are in the file FILE…" --output-format json --no-auto-update --no-color --disable-builtin-mcps --no-ask-user --disallow-temp-dir --add-dir DIR --usage-output-file DIR/usage.json --deny-tool shell --deny-tool write --deny-tool url --deny-tool memory` | file (`-p` ignores stdin) |
@@ -51,6 +51,11 @@ Host findings on 2026-11-20 (Fedora 43):
   fragments, `usage`, and a final `end` with `stopReason: end_turn` and a
   `usage` object. The reply is the concatenated `text` data.
 - Codex CLI 0.171.0 emits the same event sequence as 0.170.0.
+- Codex CLI 0.172.0 still starts MCP servers that come from installed
+  plugins when `mcp_servers={}` is set (observed 2026-12-01 with a
+  marketplace plugin). The adapter and delegate workers therefore also pass
+  `features.plugins=false` and `features.apps=false`, after which no MCP
+  server starts.
 - Claude Code 2.1.329 on an account without headless allowance exits 1 with
   a result envelope where `is_error` is true and `api_error_status` is 429.
   Firstchair reports `rate_limited`. A successful 2.1.329 reply on this host

@@ -134,7 +134,10 @@ def build_command(provider: str, workspace: Path | None, prompt_file: Path) -> t
             "codex", "--ask-for-approval", "never", "exec", "--ephemeral",
             "--sandbox", "read-only", "--skip-git-repo-check", "--color", "never",
             # Drop user-configured MCP servers so tools cannot reach outside the sandbox.
-            "--config", "mcp_servers={}", "--json",
+            # Plugins bring their own MCP servers, which mcp_servers={} does not remove
+            # (seen on 0.172.0 with a marketplace plugin), so plugins and apps are off too.
+            "--config", "mcp_servers={}", "--config", "features.plugins=false",
+            "--config", "features.apps=false", "--json",
         )
         return (*argv, "-"), True
     if provider == "claude":

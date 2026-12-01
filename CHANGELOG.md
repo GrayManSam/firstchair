@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- The console has a setup view (`p`): every provider's install, version,
+  sign-in and test status, with the next step one key away. Sign-in hands
+  the terminal to the provider's own login; the test sends one tiny prompt
+  after you confirm; checking sends none. Space picks a default team, and
+  the score dialog has team checkboxes.
+- Codex runs (live adapter and delegate workers) now also turn off plugins
+  and apps. On Codex 0.172.0, `mcp_servers={}` left MCP servers from
+  installed plugins running.
 - Pick the team: `--providers` on `delegate run`, `conduct plan` and
   `conduct run` (or `FIRSTCHAIR_PROVIDERS`) limits a lead to the providers
   you choose, from one to all five. The lead is always included. `auto`

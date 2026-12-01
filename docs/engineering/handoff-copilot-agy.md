@@ -68,10 +68,28 @@ empty allow list is not safe.
    `clean` with no ID matches everything). `--keep-logs` keeps it. Checked
    with one tiny real `agy` call: the conversation count did not change.
 
+## Finished in the third pass
+
+- Named Antigravity sign-ins. `agy` keeps its sign-in and state under
+  `$HOME` (checked: an empty HOME starts fresh onboarding), so a profile gets
+  a private HOME with the XDG folders inside it. `auth login agy NAME` opens
+  Antigravity for its first-run terms and sign-in.
+- Copilot worker and live-run sessions are removed when their folder is the
+  job's own worktree or a temporary folder. A live run inside your own
+  project keeps its session, since that folder may hold your own sessions.
+- Pick-your-team (`--providers`, `FIRSTCHAIR_PROVIDERS`). Reviews on the same
+  provider as the work they check are filed as `self-review`, never as
+  verdicts.
+- Console setup view (`p`) and team checkboxes in the score dialog.
+- Codex 0.172.0 started plugin MCP servers despite `mcp_servers={}`; Codex
+  runs now also pass `features.plugins=false` and `features.apps=false`.
+
 ## Still open
 
-- Named Antigravity sign-ins: `agy` has no known config-home variable.
-- Copilot worker sessions (`copilot -p`) are still saved; Copilot has no
-  command to delete one, and they hold real task text, so Firstchair does
-  not remove them.
-- Rotation across several real Copilot accounts has not been run.
+- Rotation across several real Copilot or Antigravity accounts has not been
+  run.
+- The Codex test prompt on the development host failed because that
+  workspace is out of credits, so the Codex end-to-end setup test is
+  unverified there. Copilot passed.
+- A Codex failure is reported as `provider_exit` without its message
+  ("out of credits"); the parser could read `turn.failed` first.

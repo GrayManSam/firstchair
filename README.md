@@ -84,7 +84,8 @@ The menu below opens full views and the things the console can do:
 
 | Action | What happens |
 | --- | --- |
-| Start a score | Pick a score file, name and lead. The console checks it the way `conduct run` would, shows every part, and starts it only after you confirm |
+| Set up providers (`p`) | One row per assistant: installed, a supported version, signed in, tested. Enter does the next step: it points you to the install page, hands the terminal to the assistant's own sign-in, or sends one tiny test prompt after you confirm. Checking sends no prompt. Space picks your default team for new scores |
+| Start a score | Pick a score file, name, lead and team. The console checks it the way `conduct run` would, shows every part, and starts it only after you confirm |
 | Dispatch a worker | Type a task, choose Codex, Claude Code, Grok, Copilot or Antigravity, read or write. Open the job later to read its reply |
 | Cancel a score | Stops the running parts after you confirm. Finished parts keep their results |
 | Resume a score | Continues a score whose conductor died, without re-running completed parts |

@@ -414,6 +414,8 @@ class DelegateTests(unittest.TestCase):
         self.assertIn("workspace-write", argv)
         self.assertEqual(argv[-1], "-")
         self.assertIn('model_reasoning_effort="high"', argv)
+        for config in ("mcp_servers={}", "features.plugins=false", "features.apps=false"):
+            self.assertEqual(argv[argv.index(config) - 1], "--config")
         grok = delegate.Job(
             provider="grok", mode="read", name="n", repo=Path("/r"), worktree=Path("/w"),
             log_dir=Path("/l"), timeout=1,
