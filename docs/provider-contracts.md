@@ -196,7 +196,12 @@ selects stdin for the prompt. The pinned source defines response text in
 `item.completed` events containing an `agent_message` item, turn usage in
 `turn.completed`, and failure in `turn.failed` or a top-level `error`
 event. The parser requires a complete successful turn and a successful
-process exit, then returns the last completed agent message with turn usage. The smoke checker
+process exit, then returns the last completed agent message with turn usage.
+A `turn.failed` or top-level `error` event whose message says the account is
+out of credits or usage (`out of credits`, `usage limit`, `rate limit`,
+`add credits`, or `quota`) maps to `rate_limited`, including when the process
+exits nonzero. The provider's message is not kept. Any other nonzero exit
+stays `provider_exit`. The smoke checker
 only looks for its marker in a completed agent message. Verify inherited
 configuration and tool availability before launching unattended work.
 [0.170.0 CLI arguments](https://github.com/openai/codex/blob/rust-v0.170.0/codex-rs/exec/src/cli.rs) ·

@@ -129,3 +129,26 @@ class CodexJsonlTests(unittest.TestCase):
             parse_codex_jsonl(output, version="0.170.1", returncode=0),
             Reply("Invented reply", Usage()),
         )
+
+
+class OutOfUsageTests(unittest.TestCase):
+    def _run(self, *events, code=1):
+        output = "\n".join(json.dumps(event) for event in events).encode()
+        with self.assertRaises(ProviderError) as caught:
+            parse_codex_jsonl(output, version="0.170.0", returncode=code)
+        return str(caught.exception)
+
+    def test_an_out_of_credits_turn_is_rate_limited_and_its_message_is_not_kept(self):
+        message = "Your workspace is out of credits. Add credits to continue."
+        code = self._run({"type": "turn.started"}, {"type": "error", "message": message},
+                         {"type": "turn.failed", "error": {"message": message}})
+        self.assertEqual(code, "rate_limited")
+        self.assertNotIn("credits", code)
+        self.assertEqual(self._run({"type": "turn.failed", "error": {"message": "You've hit your usage limit."}},
+                                   code=0), "rate_limited")
+
+    def test_other_failures_keep_their_codes(self):
+        self.assertEqual(self._run({"type": "turn.failed", "error": {"message": "boom"}}), "provider_exit")
+        self.assertEqual(self._run({"type": "turn.failed", "error": {"message": "boom"}}, code=0),
+                         "provider_turn_failed")
+        self.assertEqual(self._run(code=1), "provider_exit")

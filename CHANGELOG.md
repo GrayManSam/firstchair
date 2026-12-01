@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A Codex turn that fails because the account is out of credits or usage is
+  reported as `rate_limited`. The setup test says "out of usage or credits".
+  The provider's own message is not kept. Other Codex failures stay
+  `provider_exit`.
 - The console has a setup view (`p`): every provider's install, version,
   sign-in and test status, with the next step one key away. Sign-in hands
   the terminal to the provider's own login; the test sends one tiny prompt

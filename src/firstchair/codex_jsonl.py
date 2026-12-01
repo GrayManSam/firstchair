@@ -17,11 +17,38 @@ CodexUsage = Usage
 CodexReply = Reply
 
 
+# Phrases in a failed turn's message that mean the account has no usage or
+# credit left. Only the code is reported, never the provider's message.
+OUT_OF_USAGE = ("out of credits", "usage limit", "rate limit", "add credits", "quota")
+
+
+def _refusal(output: bytes) -> str | None:
+    """``rate_limited`` when a failed turn says the account is out of usage or credits."""
+    try:
+        lines = output.decode("utf-8", errors="replace").split("\n")
+    except (AttributeError, ValueError):
+        return None
+    for line in lines:
+        if '"turn.failed"' not in line and '"error"' not in line:
+            continue
+        try:
+            event = load_json(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(event, dict) or event.get("type") not in ("error", "turn.failed"):
+            continue
+        detail = event.get("error") if event.get("type") == "turn.failed" else event
+        message = detail.get("message") if isinstance(detail, dict) else None
+        if isinstance(message, str) and any(phrase in message.lower() for phrase in OUT_OF_USAGE):
+            return "rate_limited"
+    return None
+
+
 def parse_codex_jsonl(output: bytes, *, version: str, returncode: int) -> Reply:
     """Inspect stdout from an already bounded invocation and its process exit code."""
     check_version("codex", version)
     if returncode != 0:
-        raise ProviderError("provider_exit")
+        raise ProviderError(_refusal(output) or "provider_exit")
 
     try:
         events = [
@@ -36,7 +63,7 @@ def parse_codex_jsonl(output: bytes, *, version: str, returncode: int) -> Reply:
         isinstance(event, dict) and event.get("type") in ("error", "turn.failed")
         for event in events
     ):
-        raise ProviderError("provider_turn_failed")
+        raise ProviderError(_refusal(output) or "provider_turn_failed")
 
     thread_started = False
     turn_started = False

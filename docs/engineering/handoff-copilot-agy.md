@@ -83,6 +83,10 @@ empty allow list is not safe.
 - Console setup view (`p`) and team checkboxes in the score dialog.
 - Codex 0.172.0 started plugin MCP servers despite `mcp_servers={}`; Codex
   runs now also pass `features.plugins=false` and `features.apps=false`.
+- A Codex `turn.failed` or `error` event that says the account is out of
+  credits or usage is `rate_limited`, including on a nonzero exit. The
+  provider's message is not kept. The setup test says "out of usage or
+  credits". Other Codex failures stay `provider_exit`.
 
 ## Still open
 
@@ -90,6 +94,4 @@ empty allow list is not safe.
   run.
 - The Codex test prompt on the development host failed because that
   workspace is out of credits, so the Codex end-to-end setup test is
-  unverified there. Copilot passed.
-- A Codex failure is reported as `provider_exit` without its message
-  ("out of credits"); the parser could read `turn.failed` first.
+  unverified there. Copilot passed. The failure now reports `rate_limited`.
