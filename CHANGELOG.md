@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `delegate finish NAME --discard` throws a job away unjudged: worktree and
+  branch removed, no verdict recorded. Finishing a trial run with
+  `--delete-branch --force` recorded its work as rejected, which steers
+  `auto` away from the provider.
+- Codex and Antigravity runs record a best-guess model apart from
+  `model_used`: `model_expected` with `model_source` `requested` or
+  `codex_default` (from `codex app-server` `config/read` and `model/list`,
+  no prompt). Stats and routing never count a guess as the model used. A
+  real Codex 0.172.0 run recorded `gpt-6.2-sol` this way.
+- A Grok worker or `run` stage that fails with "Not signed in" reports
+  `authorization_failed` and rests its account. Seen on Grok Build 1.0.77
+  with an empty sign-in folder.
+- The README has a table of what each assistant can do, lists all five
+  reviewers, and no longer says Antigravity lacks named sign-ins.
 - A Grok `delegate` or `conduct` worker records the model it used, read
   from the `modelUsage` map in its JSON result, as Claude Code's is. A real
   Grok Build 1.0.77 run recorded `grok-4.7-build`. Codex and Antigravity

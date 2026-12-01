@@ -339,6 +339,17 @@ tokens, account, and for write work the files and lines changed. It never
 records the task, the reply, the diff or file paths. Design and research:
 [measured orchestration](engineering/measured-orchestration.md).
 
+`model_used` is only ever a model the assistant named in its own output:
+Claude Code, Grok Build and Copilot do. Codex and Antigravity name none.
+For them a completed run records a best guess beside it instead:
+`model_expected` with `model_source` `requested` (a model you asked for;
+both CLIs refuse a model they do not know) or `codex_default` (the model
+Codex reports through `codex app-server`: `config/read`, else the single
+default in `model/list`, with no prompt sent). An Antigravity run with no
+requested model gets no guess. `firstchair stats` and `auto` read
+`model_used` and `model_requested` only, so a guess is never counted as
+the model used.
+
 Say what kind of work a part is with `--kind` on `delegate run` or `"kind"`
 on a part: `design`, `implement`, `fix`, `test`, `review`, `research` or
 `docs`. Routing and the report compare like with like by kind.
@@ -355,6 +366,11 @@ remember to:
 | Review | A review part ends | A part with `"kind": "review"` that ends with `Verdict: clean` (accepted) or `Verdict: changes needed` (revised) judges the part it follows or builds on. A `Findings: N` line just above records the confirmed defect count |
 | Grade | `--grade`, or `"grade": true` on a part | A read worker from another provider grades a read reply and ends with `Grade: accepted`, `revised` or `rejected`. This starts a second worker. The grader's own run is recorded with source `grade` and never counts as evidence about the grader |
 | Lead | `firstchair delegate verdict NAME accepted\|revised\|rejected [--tests pass\|fail] [--findings N]` | The lead's own word |
+
+`delegate finish NAME --discard` throws a job away unjudged: it removes the
+worktree and the branch, uncommitted edits included, and records no
+verdict. Use it for trial runs whose work was never meant to be kept, so a
+deleted branch is not read as rejected work.
 
 A stronger judge stands over a weaker one whatever the order: lead, then
 merge, then review, then grade. Only a reply's last line counts as its
@@ -486,8 +502,9 @@ every account of the provider is full or resting, nothing starts.
 A completed worker is counted against its account in the ledger. A failed
 worker's summary and board row carry a `failure` code: `rate_limited`,
 `authorization_failed`, `provider_exit` or `malformed_response`. The
-provider's own message is not kept. Codex and Claude Code refusals are
-recognized from their output. Other seats report `provider_exit`. A
+provider's own message is not kept. Codex and Claude Code out-of-usage and
+refused sign-ins are recognized from their output, and so is Grok Build's
+"Not signed in" error. Other failures report `provider_exit`. A
 `rate_limited` or `authorization_failed` worker puts its account in a rest,
 with or without `--rotate-accounts`, so the next rotated run passes it
 over. `firstchair auth login` for that account ends the rest. Other

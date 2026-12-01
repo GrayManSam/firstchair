@@ -180,6 +180,49 @@ def _rpc(argv: list[str], env: dict[str, str], requests: list[dict[str, object]]
         process.wait()
 
 
+_CODEX_HELLO = (
+    {"id": 1, "method": "initialize",
+     "params": {"clientInfo": {"name": "firstchair", "title": "Firstchair", "version": "0"}}},
+    {"method": "initialized"},
+)
+
+
+def codex_default_model(
+    executable: str, env: dict[str, str], cwd: str | None = None, *, timeout: float = 5.0,
+) -> str | None:
+    """The model Codex picks when none is requested. No prompt is sent.
+
+    ``config/read`` gives the configured ``model`` for this home and folder.
+    Without one, ``model/list`` marks a single default. Codex 0.172.0's
+    ``exec`` header named that same default. Anything else reads as unknown.
+    """
+    from .claude_json import MODEL_NAME
+
+    try:
+        params = {"cwd": cwd} if cwd else {}
+        config = _rpc(
+            [executable, "app-server"], env,
+            [*_CODEX_HELLO, {"id": 2, "method": "config/read", "params": params}], 2, timeout,
+        )
+        settings = config.get("config") if isinstance(config, dict) else None
+        model = settings.get("model") if isinstance(settings, dict) else None
+        if model is not None:
+            return model if isinstance(model, str) and MODEL_NAME.fullmatch(model) else None
+        listed = _rpc(
+            [executable, "app-server"], env,
+            [*_CODEX_HELLO, {"id": 2, "method": "model/list", "params": {}}], 2, timeout,
+        )
+        data = listed.get("data") if isinstance(listed, dict) else None
+        if not isinstance(data, list):
+            return None
+        defaults = [item.get("id") for item in data if isinstance(item, dict) and item.get("isDefault") is True]
+        if len(defaults) == 1 and isinstance(defaults[0], str) and MODEL_NAME.fullmatch(defaults[0]):
+            return defaults[0]
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def read_codex_quota(executable: str, env: dict[str, str], *, timeout: float = 15.0) -> Quota:
     result = _rpc(
         [executable, "app-server"], env,

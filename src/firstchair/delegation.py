@@ -37,13 +37,14 @@ from pathlib import Path
 from . import cswap, outcomes
 from .accounts import CREDENTIAL_OVERRIDES, HOME_VARIABLE, account_environment, claude_failure, list_profiles
 from .agy_json import agy_cached_tokens, forget_agy_conversation, parse_agy_json, parse_agy_result
-from .claude_json import main_model, parse_claude_json
+from .claude_json import MODEL_NAME, main_model, parse_claude_json
 from .copilot_jsonl import forget_sessions as forget_copilot_sessions
 from .copilot_jsonl import parse_copilot_jsonl
 from .copilot_jsonl import parse_usage_file as parse_copilot_usage_file
 from .codex_jsonl import CodexUsage, codex_failure, parse_codex_jsonl
 from .provider import ProviderError
-from .quota import read_quota
+from .grok_jsonl import grok_failure
+from .quota import codex_default_model, read_quota
 from .redaction import _is_secret_name, redact_record
 from .rotation import Policy, Rotation, account_key, ledger_path, record, rests
 from .sessions import SESSION_ENV, require_owner, resolve_session
@@ -690,7 +691,31 @@ def worker_failure(provider: str, returncode: int | None, runtime_dir: Path) -> 
         return codex_failure(output)
     if provider == "claude":
         return claude_failure(output.decode("utf-8", errors="replace"))
+    if provider == "grok":
+        return grok_failure(output)
     return "provider_exit"
+
+
+def expected_model(job: Job, env: dict[str, str]) -> tuple[str, str] | None:
+    """The model a completed Codex or Antigravity run should have used, and why.
+
+    Their output names no model, so this is a best guess, kept apart from
+    ``model_used``, which only ever holds a model the CLI named itself. Both
+    CLIs refuse a ``--model`` they do not know (Codex 0.172.0 fails the turn,
+    Antigravity 1.5.21 returns status ERROR), so a requested model is the
+    likely one (source ``requested``). Without a request, Codex reports the
+    model it is set to use through ``app-server`` (source ``codex_default``).
+    Antigravity marks no default, so it gets no guess.
+    """
+    if job.provider not in {"codex", "agy"}:
+        return None
+    if job.model:
+        return (job.model, "requested") if MODEL_NAME.fullmatch(job.model) else None
+    if job.provider == "codex":
+        executable = shutil.which("codex", path=env.get("PATH"))
+        model = codex_default_model(executable, env, str(job.worktree)) if executable else None
+        return (model, "codex_default") if model else None
+    return None
 
 
 def worker_usage(job: Job, returncode: int | None, runtime_dir: Path) -> CodexUsage:
@@ -1363,6 +1388,7 @@ def launch_job(
     prepared: dict[str, object] | None = None
     cache: dict[str, int] = {}
     model_used: str | None = None
+    expected: tuple[str, str] | None = None
     edits: tuple[list[str], int, int] | None = None
     checked: dict[str, object] | None = None
     check = check_prepare(getattr(args, "check", None), "--check")
@@ -1449,6 +1475,8 @@ def launch_job(
                         model_used = main_model(result) if result else None
                 if accepted:
                     cache = structured if structured is not None else cache_split(job, usage, runtime_dir)
+                    if model_used is None:
+                        expected = expected_model(job, env)
                 if not accepted and code is not None:
                     failure = worker_failure(provider, code, runtime_dir)
                 if not accepted:
@@ -1568,7 +1596,7 @@ def launch_job(
         summary["warning"] = "read task changed files in its disposable worktree; changes discarded"
     redact_record(summary)
     outcome = outcome_event(
-        args, job, summary, run_id=run_id, session=session, model_used=model_used,
+        args, job, summary, run_id=run_id, session=session, model_used=model_used, expected=expected,
         routing=reason, out_of_scope=len(summary.get("out_of_scope") or []) if declared else None,
     )
     ledger = ledger_state(getattr(args, "ledger_repo", None) or repo)
@@ -1589,7 +1617,7 @@ def launch_job(
 def outcome_event(
     args: argparse.Namespace, job: Job, summary: dict[str, object], *, run_id: str,
     session: str | None, model_used: str | None, routing: dict[str, object] | None,
-    out_of_scope: int | None,
+    out_of_scope: int | None, expected: tuple[str, str] | None = None,
 ) -> dict[str, object]:
     """One ledger line for a finished job: counts, names and versions, never text."""
     usage = summary.get("usage") if isinstance(summary.get("usage"), dict) else {}
@@ -1614,6 +1642,9 @@ def outcome_event(
         "source": getattr(args, "source", None) or "work",
         "routing_rule": routing.get("rule") if routing else None,
     }
+    if expected is not None:
+        # A best guess, never counted as the model used. See expected_model.
+        event["model_expected"], event["model_source"] = expected
     check = summary.get("check")
     if isinstance(check, dict):
         event["tests"] = check["tests"]
@@ -1966,6 +1997,10 @@ def finish(args: argparse.Namespace) -> int:
     clears its record so the name can be used again.
     """
     repo = repo_root(Path(args.repo or Path.cwd()))
+    discard = bool(getattr(args, "discard", False))
+    if discard:
+        # Thrown away, not rejected: nothing is judged, so routing never learns from it.
+        args.force = args.delete_branch = True
     job = find_worktree(repo, args.name)
     logs = delegation_dir(repo, args.name)
     if job is None and not logs.is_dir():
@@ -1988,7 +2023,7 @@ def finish(args: argparse.Namespace) -> int:
                 f"{args.name} has uncommitted changes; collect it, apply it or pass --force"
             )
         judged = None
-        if job["branch"]:
+        if job["branch"] and not discard:
             with contextlib.suppress(OSError, ValueError):
                 judged = record_fate(repo, args.name, worktree, bool(args.delete_branch), taken)
         fate = judged[0] if judged else None
@@ -2002,6 +2037,8 @@ def finish(args: argparse.Namespace) -> int:
                 outcomes.append(ledger_state(repo), judged[1])
     shutil.rmtree(logs, ignore_errors=True)
     result: dict[str, object] = {"name": args.name, "removed": job is not None, "branch_deleted": deleted}
+    if discard:
+        result["discarded"] = True
     if job is not None and job["branch"] and fate is not None:
         result["verdict"] = fate
     print(json.dumps(result))
@@ -2134,6 +2171,11 @@ def configure_parser(root: argparse.ArgumentParser) -> None:
     done.add_argument("name")
     done.add_argument("--delete-branch", action="store_true")
     done.add_argument("--force", action="store_true", help="Discard uncommitted or unmerged work")
+    done.add_argument(
+        "--discard", action="store_true",
+        help="Throw the job away unjudged: remove its worktree and branch, edits and all, "
+        "and record no verdict. For trial runs whose work was never meant to be kept",
+    )
     done.set_defaults(handler=finish)
 
 

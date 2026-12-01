@@ -309,6 +309,13 @@ class WorkerCommandTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("--model") + 1], "m")
         self.assertEqual(argv[argv.index("--reasoning-effort") + 1], "high")
 
+    def test_agy_expects_a_requested_model_and_guesses_nothing_else(self):
+        self.assertEqual(delegate.expected_model(self._job("agy", "read", model="gemini-fixture"), {}),
+                         ("gemini-fixture", "requested"))
+        self.assertIsNone(delegate.expected_model(self._job("agy", "read"), {}))
+        self.assertIsNone(delegate.expected_model(self._job("agy", "read", model="bad name!"), {}))
+        self.assertIsNone(delegate.expected_model(self._job("copilot", "read", model="m"), {}))
+
     def test_agy_workers_carry_explicit_deny_rules(self):
         for mode in ("read", "write"):
             with self.subTest(mode=mode):
