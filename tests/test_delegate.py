@@ -15,6 +15,7 @@ from unittest import mock
 
 from firstchair import delegation as delegate
 from firstchair.cli import main
+from firstchair.live import GROK_READ_DENY
 
 FAKE_CODEX = """\
 import json, os, sys, time
@@ -57,10 +58,11 @@ if args == ["--no-auto-update", "--version"]:
     sys.exit(0)
 prompt = Path(args[args.index("--prompt-file") + 1]).read_text()
 cwd = Path(args[args.index("--cwd") + 1])
-if "--disallowed-tools" not in args:
+read = "--permission-mode" in args and args[args.index("--permission-mode") + 1] == "dontAsk"
+if not read:
     (cwd / "README.md").write_text("edited by invented grok\\n")
 print(json.dumps({
-    "text": "## Summary\\nfake grok mode " + ("read" if "--disallowed-tools" in args else "write"),
+    "text": "## Summary\\nfake grok mode " + ("read" if read else "write"),
     "stopReason": "end_turn", **json.loads(os.environ.get("FAKE_GROK_EXTRA", "{}")),
 }))
 """
@@ -423,8 +425,20 @@ class DelegateTests(unittest.TestCase):
         argv, use_stdin = delegate.build_command(grok, Path("/p"), Path("/o"))
         self.assertFalse(use_stdin)
         self.assertEqual(argv[argv.index("--sandbox") + 1], "workspace")
-        self.assertIn("--disallowed-tools", argv)
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "dontAsk")
+        self.assertEqual(argv[argv.index("--output-format") + 1], "json")
+        self.assertEqual(argv[argv.index("--tools") + 1], "read_file,list_dir,grep")
+        self.assertIn("--disable-web-search", argv)
         self.assertIn("--no-subagents", argv)
+        denied = [argv[index + 1] for index, flag in enumerate(argv) if flag == "--deny"]
+        self.assertEqual(tuple(denied), GROK_READ_DENY)
+        write = delegate.Job(
+            provider="grok", mode="write", name="n", repo=Path("/r"), worktree=Path("/w"),
+            log_dir=Path("/l"), timeout=1,
+        )
+        write_argv, _ = delegate.build_command(write, Path("/p"), Path("/o"))
+        self.assertEqual(write_argv[write_argv.index("--permission-mode") + 1], "bypassPermissions")
+        self.assertNotIn("--deny", write_argv)
 
     def test_worker_gets_the_lead_environment_without_its_secrets(self):
         dump = self.temp / "dump.json"

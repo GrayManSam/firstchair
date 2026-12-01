@@ -66,10 +66,11 @@ if "--no-subagents" not in args:
     sys.exit(2)
 prompt = Path(args[args.index("--prompt-file") + 1]).read_text()
 cwd = Path(args[args.index("--cwd") + 1])
-if "--disallowed-tools" not in args:
+read = "--permission-mode" in args and args[args.index("--permission-mode") + 1] == "dontAsk"
+if not read:
     (cwd / "README.md").write_text("edited by invented grok\\n")
 print(json.dumps({
-    "text": "## Summary\\nfake grok mode " + ("read" if "--disallowed-tools" in args else "write"),
+    "text": "## Summary\\nfake grok mode " + ("read" if read else "write"),
     "stopReason": "end_turn",
 }))
 """

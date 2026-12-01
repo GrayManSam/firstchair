@@ -34,6 +34,9 @@ from .usage import Reply, Usage
 from .versions import check_version, read_version
 
 PROVIDERS = ("codex", "claude", "grok", "copilot", "agy")
+# A read-only Grok turn. The delegate and conduct read workers use this same list.
+GROK_READ_TOOLS = "read_file,list_dir,grep"
+GROK_READ_DENY = ("mcp__*", "Edit", "Write", "Bash", "run_terminal_command", "WebFetch")
 MAX_PROMPT_BYTES = 256 * 1024
 # Names a signed-in CLI needs to find its own login, config and caches.
 _LIVE_ENV_NAMES = frozenset({
@@ -154,13 +157,12 @@ def build_command(provider: str, workspace: Path | None, prompt_file: Path) -> t
         # Grok's read-only sandbox needs bubblewrap. Landlock `workspace` plus
         # deny-by-default permissions and an explicit read-only tool list
         # keeps writes and MCP calls out of reach.
-        tools = "read_file,list_dir,grep" if workspace is not None else ""
+        tools = GROK_READ_TOOLS if workspace is not None else ""
         argv = (
             "grok", "--no-auto-update", "--prompt-file", str(prompt_file),
             "--output-format", "streaming-json", "--no-subagents", "--disable-web-search",
             "--sandbox", "workspace", "--permission-mode", "dontAsk",
-            "--tools", tools, "--deny", "mcp__*", "--deny", "Edit", "--deny", "Write",
-            "--deny", "Bash", "--deny", "run_terminal_command", "--deny", "WebFetch",
+            "--tools", tools, *(flag for rule in GROK_READ_DENY for flag in ("--deny", rule)),
         )
         return argv, False
     if provider == "copilot":

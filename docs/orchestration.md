@@ -56,10 +56,12 @@ and seat `self` under a Grok lead, in `delegate run` and in every `conduct`
 command. `auto` never selects Grok for a write task. Pass
 `--allow-grok-write` to accept the exposure for one invocation.
 
-A Grok read worker uses the same permission mode with its two edit tools
-removed. It can still run terminal commands and reach the network. The
-installed Grok CLI was not re-run for this change, and the read command is
-unchanged.
+A Grok read worker uses `--permission-mode dontAsk`, `--disable-web-search`,
+the tools `read_file,list_dir,grep`, and the same `--deny` rules as
+`firstchair run --provider grok`: `mcp__*`, `Edit`, `Write`, `Bash`,
+`run_terminal_command` and `WebFetch`. Its output format stays `json`.
+Those flags were checked against `grok --help` on Grok Build 1.0.77. No
+prompt was sent. A write worker is unchanged.
 
 Use `firstchair delegate run auto --lead codex --dry-run` to preview worker
 selection and timeout without starting a worker or creating a worktree.

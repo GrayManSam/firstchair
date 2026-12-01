@@ -476,15 +476,26 @@ def build_command(job: Job, prompt_file: Path, reply_file: Path) -> tuple[list[s
         raise DelegateError(f"unknown worker {job.provider}")
     # Grok's read-only sandbox needs bubblewrap, which cannot start on every host.
     # The Landlock workspace profile limits writes to the disposable worktree,
-    # temp dirs and ~/.grok. Read tasks also lose the edit tools.
-    argv = [
-        "grok", "--no-auto-update", "--prompt-file", str(prompt_file),
-        "--cwd", str(job.worktree), "--sandbox", "workspace",
-        "--permission-mode", "bypassPermissions", "--output-format", "json",
-        "--no-subagents",
-    ]
+    # temp dirs and ~/.grok. A read worker also gets the live adapter's deny
+    # rules. A write worker keeps bypassPermissions, which is why it needs
+    # --allow-grok-write.
+    from .live import GROK_READ_DENY, GROK_READ_TOOLS
     if job.mode == "read":
-        argv += ["--disallowed-tools", "write,search_replace"]
+        argv = [
+            "grok", "--no-auto-update", "--prompt-file", str(prompt_file),
+            "--cwd", str(job.worktree), "--sandbox", "workspace",
+            "--permission-mode", "dontAsk", "--output-format", "json",
+            "--no-subagents", "--disable-web-search", "--tools", GROK_READ_TOOLS,
+        ]
+        for rule in GROK_READ_DENY:
+            argv += ["--deny", rule]
+    else:
+        argv = [
+            "grok", "--no-auto-update", "--prompt-file", str(prompt_file),
+            "--cwd", str(job.worktree), "--sandbox", "workspace",
+            "--permission-mode", "bypassPermissions", "--output-format", "json",
+            "--no-subagents",
+        ]
     if job.model:
         argv += ["--model", job.model]
     if job.effort:

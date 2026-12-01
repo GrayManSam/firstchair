@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A Grok read worker in `delegate` and `conduct` uses the live adapter's
+  deny rules: `--permission-mode dontAsk`, `--disable-web-search`, tools
+  `read_file,list_dir,grep`, and `--deny` for `mcp__*`, `Edit`, `Write`,
+  `Bash`, `run_terminal_command` and `WebFetch`. A write worker stays
+  `bypassPermissions`. The flags match `grok --help` on 1.0.77. No prompt
+  was sent.
 - Setup sign-in runs the provider's own login. `firstchair auth login` still
   needs a profile name.
 - A confined Antigravity worker keeps `~/.gemini`, not the whole home.
