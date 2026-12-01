@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A Grok `delegate` or `conduct` worker records the model it used, read
+  from the `modelUsage` map in its JSON result, as Claude Code's is. A real
+  Grok Build 1.0.77 run recorded `grok-4.7-build`. Codex and Antigravity
+  still record `unknown`: their output names no model.
+- Every provider led a real five-part score, one read part per provider,
+  with `--limit 4` and account rotation. All 25 parts completed with
+  measured usage.
 - A failed `delegate` or `conduct` worker names its cause in a `failure`
   field on the summary and the board row: `rate_limited`,
   `authorization_failed`, `provider_exit` or `malformed_response`. Codex and

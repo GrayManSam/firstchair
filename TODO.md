@@ -94,8 +94,10 @@ The conductor starts another Grok process when the seat is `self`.
       results from a `check` command.
 - [x] Read the model actually used from Claude Code's output. Codex and Grok
       record `unknown`.
-- [ ] Confirm Claude Code's `modelUsage` field on a real host run, and find a
-      way to read the model used from Codex and Grok.
+- [x] Confirm Claude Code's `modelUsage` field on a real host run, and read
+      Grok Build's model from the same `modelUsage` map in its JSON result.
+- [ ] Read the model used from Codex and Antigravity. Neither names one in
+      its output (Codex 0.172.0, Antigravity 1.5.21).
 - [x] Report outcomes by provider, model, effort and kind, with sample sizes
       and intervals (`firstchair stats`).
 - [ ] Show the report in the console.

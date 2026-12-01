@@ -58,7 +58,10 @@ prompt = Path(args[args.index("--prompt-file") + 1]).read_text()
 cwd = Path(args[args.index("--cwd") + 1])
 if os.environ.get("FAKE_PROMPTS"):
     Path(os.environ["FAKE_PROMPTS"], cwd.name + ".txt").write_text(prompt)
-print(json.dumps({"text": os.environ.get("FAKE_GROK_REPLY", "## Summary\\nfake grok"), "stopReason": "end_turn"}))
+print(json.dumps({
+    "text": os.environ.get("FAKE_GROK_REPLY", "## Summary\\nfake grok"), "stopReason": "end_turn",
+    **json.loads(os.environ.get("FAKE_GROK_EXTRA", "{}")),
+}))
 """
 
 FAKE_CLAUDE = """\
@@ -253,7 +256,7 @@ class LedgerTests(Fixture):
         self.assertTrue(delegate.paths_overlap(("src",), ("src/a.py",)))
         self.assertFalse(delegate.paths_overlap(("src/a",), ("src/ab",)))
 
-    def test_claude_reports_the_model_that_did_most_of_the_work(self):
+    def test_claude_and_grok_report_the_model_that_did_most_of_the_work(self):
         self.assertEqual(self._delegate("run", "claude", "x", "--name", "which")[0], 0)
         self.assertEqual(self._run("which")["model_used"], "claude-main-fixture")
         self.assertIsNone(self._run("which")["model_requested"])
@@ -264,6 +267,18 @@ class LedgerTests(Fixture):
             "modelUsage": "not an object",
         }).encode()
         self.assertIsNone(parse_claude_json(envelope, version="2.1.329", returncode=0).model)
+        # Grok names its model in the same modelUsage map, shaped like 1.0.77's output.
+        extra = {"usage": {"input_tokens": 10, "output_tokens": 5}, "modelUsage": {
+            "grok-fixture-build": {"inputTokens": 10, "outputTokens": 5, "modelCalls": 1},
+        }}
+        with mock.patch.dict(os.environ, {"FAKE_GROK_EXTRA": json.dumps(extra)}):
+            self.assertEqual(self._delegate("run", "grok", "x", "--name", "grok-model")[0], 0)
+        self.assertEqual(self._run("grok-model")["model_used"], "grok-fixture-build")
+        # Without measured usage the version gate is unproven, so no model is read.
+        bad = {**extra, "usage": {"input_tokens": -1, "output_tokens": 5}}
+        with mock.patch.dict(os.environ, {"FAKE_GROK_EXTRA": json.dumps(bad)}):
+            self.assertEqual(self._delegate("run", "grok", "x", "--name", "grok-unproven")[0], 0)
+        self.assertIsNone(self._run("grok-unproven")["model_used"])
         # Codex reports no model, so the ledger says so instead of guessing.
         self.assertEqual(self._delegate("run", "codex", "x", "--name", "nomodel")[0], 0)
         self.assertIsNone(self._run("nomodel")["model_used"])
