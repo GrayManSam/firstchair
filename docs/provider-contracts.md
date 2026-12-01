@@ -244,9 +244,15 @@ For the outcome ledger, the parser also reads the optional `modelUsage`
 object, keyed by model name, and records the model with the most
 `outputTokens` as the model used, since Claude Code can spend a few tokens on
 a small model beside the main one. A missing or malformed `modelUsage` records
-no model and never fails the reply. This field has not yet been confirmed on a host
-run of 2.1.329, so the invented fixtures are the only evidence for its shape. Codex `exec --json` and Grok's JSON result carry no model field that
-these parsers accept, so their runs record the model used as `unknown`.
+no model and never fails the reply. Real worker runs on Claude Code 2.1.333
+recorded `claude-opus-5-5` this way on 2026-12-01.
+
+Grok Build 1.0.77's `--output-format json` result carries the same
+`modelUsage` map (`"grok-4.7-build": {"outputTokens": N, ...}`). A delegate
+or conduct worker reads it with the same rule, only after the result's
+`usage` passed the version-gated parser. Codex `exec --json` 0.172.0 and
+Antigravity 1.5.21's JSON result name no model, so their runs record the
+model used as `unknown`.
 
 ### Grok Build 1.0.77
 

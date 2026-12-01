@@ -37,7 +37,7 @@ from pathlib import Path
 from . import cswap, outcomes
 from .accounts import CREDENTIAL_OVERRIDES, HOME_VARIABLE, account_environment, claude_failure, list_profiles
 from .agy_json import agy_cached_tokens, forget_agy_conversation, parse_agy_json, parse_agy_result
-from .claude_json import parse_claude_json
+from .claude_json import main_model, parse_claude_json
 from .copilot_jsonl import forget_sessions as forget_copilot_sessions
 from .copilot_jsonl import parse_copilot_jsonl
 from .copilot_jsonl import parse_usage_file as parse_copilot_usage_file
@@ -1442,6 +1442,11 @@ def launch_job(
                         accepted = False
                 elif code == 0:
                     reply = extract_reply(job, reply_file, runtime_dir)
+                    if provider == "grok" and usage.provenance == "measured":
+                        # Measured usage means the version gate passed. Grok names
+                        # its model in the same modelUsage map Claude Code prints.
+                        result = _final_result(job, runtime_dir)
+                        model_used = main_model(result) if result else None
                 if accepted:
                     cache = structured if structured is not None else cache_split(job, usage, runtime_dir)
                 if not accepted and code is not None:
