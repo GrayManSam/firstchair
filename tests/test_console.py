@@ -658,8 +658,16 @@ class SetupScreenTest(ConsoleAppTest):
                 self.assertIsInstance(app.screen, SetupScreen)
                 self.assertEqual(app.setup["agy"].next_step, "sign-in")
                 self.assertEqual(app.setup["codex"].next_step, "test")
+                for _ in range(30):
+                    await pilot.pause(0.1)
+                    if app.screen.highlighted() == "codex":
+                        break
+                self.assertEqual(app.screen.highlighted(), "codex")
                 await pilot.press("space")  # The first row: codex leaves the team.
-                await pilot.pause(0.1)
+                for _ in range(20):
+                    await pilot.pause(0.05)
+                    if "codex" not in app.team:
+                        break
                 self.assertNotIn("codex", app.team)
                 self.assertEqual(sorted(control.load_settings()["team"]),
                                  sorted(set(control.WORKER_PROVIDERS) - {"codex"}))

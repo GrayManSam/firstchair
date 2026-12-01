@@ -151,7 +151,10 @@ class Row(ListItem):
         self.state = state
 
     def update(self, text: Text) -> None:
-        self.query_one(Static).update(text)
+        # A rebuild can clear the row while an older update is still queued.
+        matches = list(self.query(Static))
+        if matches:
+            matches[0].update(text)
 
 
 class Monitor(Static):
@@ -328,6 +331,8 @@ class LiveList(Screen):
         yield Footer()
 
     def on_mount(self) -> None:
+        self._rebuilding = False
+        self._rebuild_pending = False
         self.query_one("#items", ListView).focus()
         self.watch(self.app, "generation", self._rebuild)
         self.watch(self.app, "theme", self._rebuild)
@@ -337,6 +342,22 @@ class LiveList(Screen):
         raise NotImplementedError
 
     async def _rebuild(self, _value: object = None) -> None:
+        # Setup checks finish close together. Overlapping rebuilds clear a row
+        # that the earlier one is still updating.
+        if self._rebuilding:
+            self._rebuild_pending = True
+            return
+        self._rebuilding = True
+        try:
+            while True:
+                self._rebuild_pending = False
+                await self._rebuild_once()
+                if not self._rebuild_pending:
+                    break
+        finally:
+            self._rebuilding = False
+
+    async def _rebuild_once(self) -> None:
         listview = self.query_one("#items", ListView)
         rows = self.rows((self.size.width or 80) - 6, self.app.palette)
         if not rows:
