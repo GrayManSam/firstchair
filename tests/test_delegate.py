@@ -824,6 +824,13 @@ class DelegateTests(unittest.TestCase):
         # A failure that is not a refusal puts no account in a cooldown.
         self.assertFalse(ledger_file.exists())
 
+        with mock.patch.dict(os.environ, {"FAKE_CODEX_REFUSAL": "unexpected status 401 Unauthorized: invented"}):
+            code, out, _ = self._main("run", "codex", "Review", "--name", "signed-out")
+        self.assertEqual((code, json.loads(out)["failure"]), (1, "authorization_failed"))
+        entry = json.loads(ledger_file.read_text())["accounts"]["codex"]
+        self.assertEqual(entry["last_error"], "authorization_failed")
+        self.assertGreater(entry["cooldown_until"], time.time())
+
     def test_rotation_cools_the_account_that_ran_out(self):
         from firstchair.accounts import account_environment
         from firstchair.quota import Quota, Window

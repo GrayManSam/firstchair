@@ -237,7 +237,9 @@ point (`--account-switch-percent`, default 90), before the provider refuses.
 | Antigravity CLI | Weekly limit of the model group in use | Antigravity's own `/usage`, read the same way. No prompt is sent. Antigravity uses its default sign-in only; named sign-ins are not supported yet |
 
 `firstchair auth usage` shows where every account stands, and
-`firstchair auth clear-cooldown` ends a rest early. The console shows the
+`firstchair auth clear-cooldown` ends a rest early. An account rests after
+it runs out of usage or its sign-in is refused. Signing it in again with
+`firstchair auth login` ends that rest. The console shows the
 same thing as bars, with the switch point marked.
 
 **claude-swap.** If you keep several Claude logins in

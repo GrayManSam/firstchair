@@ -98,9 +98,13 @@ class RotationTests(unittest.TestCase):
         self.assertNotIn("rank", report[0])
         self.now += 601
         self.assertEqual(self.order(seats, policy)[0], ["codex:a", "codex:b"])
-        # A failure that is not about usage does not rest the account.
-        record(self.ledger, "codex:b", policy, now=self.now, error="authorization_failed")
+        # A refused sign-in rests the account. Other failures do not.
+        record(self.ledger, "codex:b", policy, now=self.now, error="malformed_response")
         self.assertEqual(standing("codex:b", read_ledger(self.ledger), policy, self.now)["status"], "ready")
+        record(self.ledger, "codex:b", policy, now=self.now, error="authorization_failed")
+        signed_out = standing("codex:b", read_ledger(self.ledger), policy, self.now)
+        self.assertEqual((signed_out["status"], signed_out["last_error"]), ("cooling_down", "authorization_failed"))
+        clear_cooldowns(self.ledger, ["codex:b"])
         # A success ends a cooldown early, and clearing is explicit.
         record(self.ledger, "codex:b", policy, now=self.now, error="provider_timeout")
         record(self.ledger, "codex:a", policy, now=self.now, error="rate_limited")

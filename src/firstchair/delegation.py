@@ -45,7 +45,7 @@ from .codex_jsonl import CodexUsage, codex_failure, parse_codex_jsonl
 from .provider import ProviderError
 from .quota import read_quota
 from .redaction import _is_secret_name, redact_record
-from .rotation import Policy, Rotation, account_key, ledger_path, record
+from .rotation import Policy, Rotation, account_key, ledger_path, record, rests
 from .sessions import SESSION_ENV, require_owner, resolve_session
 from .usage import parse_usage
 from .versions import check_version, read_version
@@ -1519,10 +1519,10 @@ def launch_job(
         summary["account_candidates"] = choice.candidates
         if status == "completed":
             choice.rotation.observe(choice.account, usage, None)
-        elif failure == "rate_limited":
-            # The account is out of usage. A cooldown keeps rotation off it for a while.
+        elif failure is not None and rests(failure):
+            # Out of usage or signed out. A rest keeps rotation off the account for a while.
             choice.rotation.observe(choice.account, None, failure)
-    elif failure == "rate_limited":
+    elif failure is not None and rests(failure):
         # Without rotation the refusal still counts, so a later rotated run skips this account.
         with contextlib.suppress(OSError, ValueError):
             record(

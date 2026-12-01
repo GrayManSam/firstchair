@@ -1,6 +1,7 @@
 """Named provider homes and native sign-in, with no Firstchair credential store."""
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -254,7 +255,16 @@ def execute(args: argparse.Namespace) -> int:
                 if provider in LOGIN_HINTS:
                     print(LOGIN_HINTS[provider], file=sys.stderr)
                 command = (*LOGIN[provider], DEVICE_AUTH[provider]) if args.device_auth else LOGIN[provider]
-                return int(subprocess.run(command, cwd=cwd, env=env, umask=0o077).returncode != 0)
+                if subprocess.run(command, cwd=cwd, env=env, umask=0o077).returncode != 0:
+                    return 1
+                from . import rotation  # Imported here: rotation imports this module.
+
+                # A fresh sign-in ends a rest that a refused sign-in started.
+                with contextlib.suppress(OSError, ValueError):
+                    rotation.clear_cooldowns(
+                        rotation.ledger_path(), [rotation.account_key(provider, args.profile)],
+                    )
+                return 0
             result = subprocess.run(
                 CLAUDE_PROBE if probe else CHECK[provider], cwd=cwd, env=env,
                 stdin=subprocess.DEVNULL, capture_output=True,

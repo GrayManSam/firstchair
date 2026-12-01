@@ -15,6 +15,10 @@
 - A Codex turn that fails with `401 Unauthorized` or `403 Forbidden` is
   reported as `authorization_failed`, not `provider_exit`. A named Codex
   sign-in with no credentials showed this in a real score.
+- An `authorization_failed` account now rests like one out of usage, in
+  `run`, `delegate` and `conduct`, so rotation stops sending work to a
+  signed-out account. A successful `firstchair auth login` ends that
+  account's rest.
 - A Grok read worker in `delegate` and `conduct` uses the live adapter's
   deny rules: `--permission-mode dontAsk`, `--disable-web-search`, tools
   `read_file,list_dir,grep`, and `--deny` for `mcp__*`, `Edit`, `Write`,

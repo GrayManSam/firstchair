@@ -488,9 +488,10 @@ worker's summary and board row carry a `failure` code: `rate_limited`,
 `authorization_failed`, `provider_exit` or `malformed_response`. The
 provider's own message is not kept. Codex and Claude Code refusals are
 recognized from their output. Other seats report `provider_exit`. A
-`rate_limited` worker puts its account in a rest, with or without
-`--rotate-accounts`, so the next rotated run passes it over. Other failures
-are not counted. Parts
+`rate_limited` or `authorization_failed` worker puts its account in a rest,
+with or without `--rotate-accounts`, so the next rotated run passes it
+over. `firstchair auth login` for that account ends the rest. Other
+failures are not counted. Parts
 that run at the same time can pick the same account. `--rotate-accounts`
 cannot be combined with `--profile`.
 
