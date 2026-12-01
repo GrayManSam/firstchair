@@ -246,6 +246,24 @@ class UsageScreenTests(unittest.TestCase):
         quota._forget_copilot_probe_sessions({"COPILOT_HOME": str(home)}, str(home / "project"))
         self.assertTrue(elsewhere.exists())
 
+    def test_a_worker_session_for_its_own_folder_is_removed_with_its_conversation(self):
+        import tempfile
+
+        from firstchair.copilot_jsonl import forget_sessions
+
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        worktree = str(home / "worktrees" / "repo" / "job")
+        sessions = home / "session-state"
+        for name, cwd in (("mine", worktree), ("theirs", str(home / "project"))):
+            folder = sessions / name
+            folder.mkdir(parents=True)
+            (folder / "workspace.yaml").write_text(f"cwd: {cwd}\n")
+            (folder / "events.jsonl").write_text('{"type": "user.message"}\n')
+        self.assertEqual(forget_sessions({"COPILOT_HOME": str(home)}, worktree, empty_only=True), 0)
+        self.assertEqual(forget_sessions({"COPILOT_HOME": str(home)}, worktree, empty_only=False), 1)
+        self.assertFalse((sessions / "mine").exists())
+        self.assertTrue((sessions / "theirs").exists())
+
     def test_agy_reads_the_group_of_the_model_in_use(self):
         reading = quota.parse_agy_usage(AGY_SCREEN, NOW)
         self.assertEqual([(w.used_percent, w.minutes) for w in reading.windows], [(3, 7 * 1440)])
@@ -316,10 +334,16 @@ class WorkerCommandTests(unittest.TestCase):
 
 
 class AccountTests(unittest.TestCase):
-    def test_agy_has_no_named_sign_ins(self):
-        with mock.patch.object(accounts, "profile_home", side_effect=AssertionError("no home")), \
-                self.assertRaisesRegex(ValueError, "no named sign-ins"):
-            accounts.account_environment("agy", "work")
+    def test_an_agy_profile_is_a_private_home_with_its_own_xdg_folders(self):
+        home = Path("/state/firstchair/profiles/agy/work")
+        with mock.patch.dict("os.environ", {"GEMINI_API_KEY": "k", "XDG_CONFIG_HOME": "/home/x/.config"}), \
+                mock.patch.object(accounts, "profile_home", return_value=home):
+            env = accounts.account_environment("agy", "work")
+        self.assertEqual(env["HOME"], str(home))
+        self.assertEqual(env["XDG_CONFIG_HOME"], str(home / ".config"))
+        self.assertEqual(env["XDG_STATE_HOME"], str(home / ".local/state"))
+        self.assertNotIn("GEMINI_API_KEY", env)
+        self.assertEqual(accounts.LOGIN["agy"], ("agy",))
 
     def test_copilot_profiles_drop_github_tokens(self):
         with mock.patch.dict("os.environ", {"GH_TOKEN": "t", "GITHUB_TOKEN": "t", "COPILOT_GITHUB_TOKEN": "t"}), \

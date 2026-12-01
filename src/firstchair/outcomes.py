@@ -37,6 +37,8 @@ SOURCES = ("work", "bench", "grade")
 # weaker one whatever the order: the lead's own word beats what Firstchair
 # read from a merge, which beats a reviewer's verdict, which beats a grader's.
 JUDGES = ("lead", "merge", "review", "grade")
+# Filed for the record only: a review by the same provider whose work it checked.
+SELF_REVIEW = "self-review"
 TEST_RESULTS = ("pass", "fail")
 # Fewer judged runs than this and a group is "too few to compare".
 MIN_RUNS = 5
@@ -119,6 +121,8 @@ def runs(events: list[dict[str, object]]) -> list[dict[str, object]]:
         elif kind == "verdict" and run_id in by_id:
             run = by_id[run_id]
             judge = event.get("by", "lead")
+            if judge == SELF_REVIEW and event.get("verdict") in VERDICTS:
+                run["self_review"] = event["verdict"]  # Shown, never counted as a verdict.
             if judge not in JUDGES:
                 continue
             current = run.get("verdict_by")
@@ -238,6 +242,7 @@ def summarize(
                 judge: sum(1 for run in judged if run.get("verdict_by", "lead") == judge)
                 for judge in JUDGES
             },
+            "self_reviewed": sum(1 for run in members if "self_review" in run),
             "tested": len(tested),
             "tests_passed": _rate(passed, len(tested)),
             "reworked": sum(1 for run in members if run.get("reworked")),

@@ -11,16 +11,27 @@ import sys
 import tempfile
 from pathlib import Path
 
-# Antigravity CLI documents no variable that moves its config home, so it has no
-# named sign-ins yet: it runs on its default sign-in.
+# Antigravity CLI has no variable for its config home, but it keeps its sign-in
+# and state under $HOME (~/.gemini and ~/.config/antigravity), so a named
+# Antigravity sign-in gets a private HOME of its own, with the XDG folders in it.
 HOME_VARIABLE = {
     "codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR", "grok": "GROK_HOME", "copilot": "COPILOT_HOME",
+    "agy": "HOME",
+}
+XDG_INSIDE_HOME = {
+    "XDG_CONFIG_HOME": ".config", "XDG_DATA_HOME": ".local/share",
+    "XDG_STATE_HOME": ".local/state", "XDG_CACHE_HOME": ".cache",
 }
 LOGIN = {
     "codex": ("codex", "login"),
     "claude": ("claude", "auth", "login", "--claudeai"),
     "grok": ("grok", "login"),
     "copilot": ("copilot", "login"),
+    # Antigravity has no login command: its own session asks for terms and sign-in on first run.
+    "agy": ("agy",),
+}
+LOGIN_HINTS = {
+    "agy": "Antigravity opens its own session. Accept the terms, sign in, then quit it (Ctrl+C).",
 }
 # Each CLI's own flag for a device-code sign-in over SSH.
 DEVICE_AUTH = {"codex": "--device-auth", "grok": "--device-auth", "copilot": "--device-code"}
@@ -104,6 +115,8 @@ def account_environment(provider: str, name: str, *, create: bool = False) -> di
     home = profile_home(provider, name, create=create)
     env = {key: value for key, value in os.environ.items() if key not in CREDENTIAL_OVERRIDES}
     env.update({HOME_VARIABLE[provider]: str(home)})
+    if HOME_VARIABLE[provider] == "HOME":
+        env.update({name: str(home / folder) for name, folder in XDG_INSIDE_HOME.items()})
     return env
 
 
@@ -231,6 +244,8 @@ def execute(args: argparse.Namespace) -> int:
         env = account_environment(provider, args.profile, create=login) if args.profile is not None else None
         with tempfile.TemporaryDirectory(prefix="firstchair-auth-") as cwd:
             if login:
+                if provider in LOGIN_HINTS:
+                    print(LOGIN_HINTS[provider], file=sys.stderr)
                 command = (*LOGIN[provider], DEVICE_AUTH[provider]) if args.device_auth else LOGIN[provider]
                 return int(subprocess.run(command, cwd=cwd, env=env, umask=0o077).returncode != 0)
             result = subprocess.run(

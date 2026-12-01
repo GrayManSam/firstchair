@@ -38,6 +38,7 @@ from . import cswap, outcomes
 from .accounts import CREDENTIAL_OVERRIDES, HOME_VARIABLE, account_environment, list_profiles
 from .agy_json import agy_cached_tokens, forget_agy_conversation, parse_agy_json, parse_agy_result
 from .claude_json import parse_claude_json
+from .copilot_jsonl import forget_sessions as forget_copilot_sessions
 from .copilot_jsonl import parse_copilot_jsonl
 from .copilot_jsonl import parse_usage_file as parse_copilot_usage_file
 from .codex_jsonl import CodexUsage, parse_codex_jsonl
@@ -1367,6 +1368,10 @@ def launch_job(
                         log = runtime_dir / "stdout.log"
                         if log.stat().st_size <= USAGE_LOG_LIMIT:
                             forget_agy_conversation("agy", env, log.read_bytes())
+                if provider == "copilot" and not keep_logs:
+                    # Copilot saves each run as a session for its working folder,
+                    # which here is this job's own worktree.
+                    forget_copilot_sessions(env, str(job.worktree), empty_only=False)
                 usage = worker_usage(job, code, runtime_dir)
                 reply = ""
                 accepted = code == 0

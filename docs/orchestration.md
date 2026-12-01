@@ -29,7 +29,12 @@ five. The lead is always included, so `--providers claude` with
 `--lead claude` is a solo lead whose workers are more Claude Code
 processes. `auto` and named seats stay inside the team, and a named seat
 outside it is refused. A team of the lead alone reviews its own work, as
-if every review part set `same_family`. Set `FIRSTCHAIR_PROVIDERS` in your
+if every review part set `same_family`. A model checking its own provider's
+work tends to miss its own mistakes, so such a review (solo, or with
+`same_family`) still decides whether a fix part runs, but the ledger files
+it as a `self-review`: it is never a verdict, never steers `auto`, and
+`firstchair stats` counts it separately as `self_reviewed`. Use at least two
+providers when the review matters. Set `FIRSTCHAIR_PROVIDERS` in your
 shell to make a team the default; `--providers all` overrides it for one
 command. A score's board saves the team, and `conduct resume` keeps it.
 

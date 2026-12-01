@@ -961,8 +961,15 @@ def _perform(
         rows[index]["review_verdict"] = verdict
         if target_run is None:
             return
+        # A model checking its own provider's work tends to miss its own mistakes. Such a
+        # review still decides whether a fix part runs, but it is filed as a self-review,
+        # which is not a judge: it never counts as a verdict or steers auto routing.
+        own = rows[index].get("provider") == rows[index_of[target]].get("provider")
+        if own:
+            rows[index]["self_review"] = True
         event: dict[str, object] = {
-            "event": "verdict", "run_id": target_run, "at": _now(), "verdict": verdict, "by": "review",
+            "event": "verdict", "run_id": target_run, "at": _now(), "verdict": verdict,
+            "by": "self-review" if own else "review",
         }
         if findings is not None:
             event["findings"] = findings

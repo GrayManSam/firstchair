@@ -9,6 +9,12 @@ for no more tools, the model is that event's ``model``, and a final
 
 from __future__ import annotations
 
+import json
+import os
+import shutil
+from collections.abc import Mapping
+from pathlib import Path
+
 from .provider import ProviderError
 from .strict_json import load_json
 from .usage import Reply, Usage
@@ -93,3 +99,39 @@ def parse_copilot_jsonl(
         model = None
     usage, _ = parse_usage_file(usage_file)
     return Reply(str(final["content"]), usage, model=model)
+
+
+def forget_sessions(env: Mapping[str, str], folder: str, *, empty_only: bool) -> int:
+    """Remove the sessions Copilot saved for one folder Firstchair owns. Returns how many.
+
+    Copilot keeps each session in ``$COPILOT_HOME/session-state/<id>/`` and has
+    no command to delete one. Only a session whose ``workspace.yaml`` names
+    exactly ``folder`` is removed. With ``empty_only``, only one whose events
+    are all session bookkeeping (``session.*``) goes, so no conversation is lost.
+    Callers pass only folders Firstchair made: a worker's worktree, a temporary
+    folder, or the usage probe's folder, never a person's own project.
+    """
+    home = Path(env.get("COPILOT_HOME") or Path(env.get("HOME", str(Path.home()))) / ".copilot")
+    sessions = home / "session-state"
+    if not sessions.is_dir() or sessions.is_symlink():
+        return 0
+    wanted = {f"cwd: {spelling}" for spelling in {folder, os.path.realpath(folder)}}
+    removed = 0
+    for session in sessions.iterdir():
+        try:
+            if session.is_symlink() or not session.is_dir():
+                continue
+            lines = (session / "workspace.yaml").read_text(encoding="utf-8").splitlines()
+            if not wanted & {line.strip() for line in lines}:
+                continue
+            if empty_only:
+                log = session / "events.jsonl"
+                events = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+                if not all(str(json.loads(line).get("type", "")).startswith("session.")
+                           for line in events if line.strip()):
+                    continue
+            shutil.rmtree(session, ignore_errors=True)
+            removed += 1
+        except (OSError, ValueError, AttributeError):
+            continue
+    return removed

@@ -354,6 +354,17 @@ class StatsTests(unittest.TestCase):
     def _verdict(self, index, verdict, by="lead"):
         return {"schema_version": 1, "event": "verdict", "run_id": f"{index:032x}", "verdict": verdict, "by": by}
 
+    def test_a_self_review_is_shown_but_never_a_verdict(self):
+        events = [self._event(index) for index in range(6)]
+        events += [self._verdict(index, "accepted", by="self-review") for index in range(6)]
+        events += [self._verdict(0, "rejected", by="merge")]
+        folded = {run["run_id"]: run for run in outcomes.runs(events)}
+        self.assertEqual(folded[f"{1:032x}"].get("self_review"), "accepted")
+        self.assertNotIn("verdict", folded[f"{1:032x}"])
+        self.assertEqual(folded[f"{0:032x}"]["verdict"], "rejected")
+        row = outcomes.summarize(events)["groups"][0]
+        self.assertEqual((row["judged"], row["self_reviewed"], row["comparable"]), (1, 6, False))
+
     def test_wilson_interval(self):
         self.assertIsNone(outcomes.wilson(0, 0))
         low, high = outcomes.wilson(8, 10)
@@ -509,6 +520,23 @@ class ConductorMeasureTests(Fixture):
             "tidy-fix": "skipped", "tidy-review-2": "skipped",
         })
         self.assertEqual(self._run("tidy-build")["verdict"], "accepted")
+
+    def test_a_solo_lead_reviewing_its_own_work_files_a_self_review(self):
+        score = self._score({"preset": "build-review-fix", "name": "solo", "task": "tidy up"})
+        with mock.patch.dict(os.environ, {"FAKE_CODEX_REPLY": "Looks right.\nFindings: 0\nVerdict: clean"}):
+            code, out, error = self._conduct(
+                "run", "--lead", "codex", "--providers", "codex", "--name", "s-solo", "--score", score,
+            )
+        self.assertEqual(code, 0, error)
+        printed = json.loads(out)
+        rows = {row["name"]: row for row in printed["parts"]}
+        self.assertEqual({row["provider"] for row in rows.values() if row["status"] != "skipped"}, {"codex"})
+        # The clean review still skips the fix, but it is not the build's verdict.
+        self.assertEqual(rows["solo-fix"]["status"], "skipped")
+        self.assertTrue(rows["solo-review"]["self_review"])
+        build = self._run("solo-build")
+        self.assertEqual(build.get("self_review"), "accepted")
+        self.assertNotIn("verdict", build)
 
     def test_a_fix_round_builds_on_the_edits_and_marks_the_build_reworked(self):
         score = self._score({

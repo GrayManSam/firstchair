@@ -164,7 +164,9 @@ copy of the lead's own assistant.
 (`--lead claude|codex|grok|copilot|agy`), and `--providers` picks which of
 them it may use: one, some or all five. The lead is always on the team. A
 lead on its own still gets workers: they're more copies of itself, and it
-reviews its own work. Set `FIRSTCHAIR_PROVIDERS=claude,agy` to make a team
+reviews its own work. Those self-reviews don't count toward a provider's
+measured quality, since a model tends to miss its own mistakes. Use two or
+more providers when the review matters. Set `FIRSTCHAIR_PROVIDERS=claude,agy` to make a team
 your default.
 
 ```sh

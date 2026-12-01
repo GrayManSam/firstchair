@@ -7,6 +7,15 @@
   you choose, from one to all five. The lead is always included. `auto`
   runs the lead's own provider when no other is installed or allowed, and a
   solo lead reviews its own work. A score's board keeps its team on resume.
+- A review on the same provider as the work it checks (solo or
+  `same_family`) is filed as a `self-review`. It still decides whether a
+  fix part runs, but never counts as a verdict or steers `auto`.
+- Named Antigravity sign-ins: each gets a private `HOME` (Antigravity keeps
+  its sign-in there), and `firstchair auth login agy NAME` opens Antigravity
+  for its first-run terms and sign-in.
+- Copilot and Antigravity runs no longer leave saved sessions behind: a
+  Copilot worker's session for its own worktree (or a live run's temporary
+  folder) is removed afterwards, unless `--keep-logs`.
 - GitHub Copilot CLI 1.0.117 and Antigravity CLI 1.5.20 join as seats
   `copilot` and `agy`: `firstchair run --provider`, delegate and conductor
   workers, leads, `doctor`, `auth check`, the console, and real usage read

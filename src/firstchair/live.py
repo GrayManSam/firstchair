@@ -25,6 +25,7 @@ from .rotation import Rotation, account_key
 from .agy_json import forget_agy_conversation, parse_agy_json
 from .claude_json import parse_claude_stream_reply
 from .codex_jsonl import parse_codex_jsonl
+from .copilot_jsonl import forget_sessions as forget_copilot_sessions
 from .copilot_jsonl import parse_copilot_jsonl
 from .grok_jsonl import parse_grok_jsonl
 from .provider import ProviderError, _subprocess_environment, run_bounded
@@ -250,6 +251,9 @@ class LiveProvider:
                 if self.provider == "agy":
                     # Antigravity saves each headless run as a conversation; drop this one.
                     forget_agy_conversation(argv[0], env, output)
+                if self.provider == "copilot" and self.workspace is None:
+                    # The run's folder is this temporary one, so its saved session is ours.
+                    forget_copilot_sessions(env, scratch, empty_only=False)
                 if self.provider == "copilot":
                     # Token counts come from the usage file Copilot writes as it ends.
                     usage_path = Path(scratch) / "usage.json"
