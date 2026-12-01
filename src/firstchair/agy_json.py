@@ -1,0 +1,64 @@
+"""Parse the JSON result of one Antigravity CLI headless run.
+
+``agy --output-format json`` with the prompt on stdin prints one object:
+``status`` (``SUCCESS`` on success), ``response`` (the reply), and ``usage``
+with ``input_tokens`` (cache reads included), ``output_tokens`` and
+``cache_read_tokens``. The result names no model.
+"""
+
+from __future__ import annotations
+
+from .provider import ProviderError
+from .strict_json import load_json
+from .usage import Reply, Usage
+from .versions import check_version
+
+SUPPORTED_VERSION = "1.5.20"
+MAX_TOKEN_COUNT = (1 << 63) - 1
+
+
+def parse_agy_result(output: bytes) -> dict[str, object]:
+    try:
+        result = load_json(output.decode("utf-8"))
+    except (ValueError, RecursionError, UnicodeError):
+        raise ProviderError("malformed_response") from None
+    if not isinstance(result, dict):
+        raise ProviderError("malformed_response")
+    return result
+
+
+def agy_cached_tokens(result: dict[str, object]) -> int | None:
+    usage = result.get("usage")
+    count = usage.get("cache_read_tokens") if isinstance(usage, dict) else None
+    return count if type(count) is int and 0 <= count <= MAX_TOKEN_COUNT else None
+
+
+def parse_agy_json(output: bytes, *, version: str, returncode: int) -> Reply:
+    """Extract a reply from the already bounded stdout of one headless run."""
+    check_version("agy", version)
+    if returncode != 0:
+        raise ProviderError("provider_exit")
+    result = parse_agy_result(output)
+    status = result.get("status")
+    if not isinstance(status, str):
+        raise ProviderError("malformed_response")
+    if status != "SUCCESS":
+        raise ProviderError("provider_turn_failed")
+    text = result.get("response")
+    if not isinstance(text, str) or not text.strip():
+        raise ProviderError("malformed_response")
+    usage = Usage()
+    reported = result.get("usage")
+    if reported is not None:
+        if not isinstance(reported, dict):
+            raise ProviderError("malformed_response")
+        counts = {}
+        for field in ("input_tokens", "output_tokens", "cache_read_tokens", "thinking_tokens", "total_tokens"):
+            if field in reported:
+                count = reported[field]
+                if type(count) is not int or not 0 <= count <= MAX_TOKEN_COUNT:
+                    raise ProviderError("malformed_response")
+                counts[field] = count
+        if "input_tokens" in counts and "output_tokens" in counts and (counts["input_tokens"] or counts["output_tokens"]):
+            usage = Usage("measured", counts["input_tokens"], counts["output_tokens"])
+    return Reply(text, usage)

@@ -9,11 +9,15 @@ VERIFIED = {
     "codex": ("0.170.0", "0.171.0"),
     "claude": ("2.1.328", "2.1.329"),
     "grok": ("1.0.77",),
+    "copilot": ("1.0.117",),
+    "agy": ("1.5.20",),
 }
 COMPATIBLE = {
     "codex": ((0, 170, 0), (0, 180, 0)),
     "claude": ((2, 1, 328), (2, 2, 0)),
     "grok": ((1, 0, 77), (1, 1, 0)),
+    "copilot": ((1, 0, 117), (1, 1, 0)),
+    "agy": ((1, 5, 20), (1, 6, 0)),
 }
 
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
@@ -21,7 +25,8 @@ VERSION_CANDIDATE = re.compile(r"(?:^|[\s(\[])([0-9]+(?:\.[0-9]+){2}[^\s()\[\]]*
 
 
 def read_version(provider: str, output: str) -> str:
-    candidates = VERSION_CANDIDATE.findall(output)
+    # Copilot ends its version line with a full stop: "GitHub Copilot CLI 1.0.117."
+    candidates = [candidate.rstrip(".") for candidate in VERSION_CANDIDATE.findall(output)]
     if provider not in VERIFIED or len(candidates) != 1 or not VERSION.fullmatch(candidates[0]):
         raise ProviderError("unsupported_provider_version")
     return candidates[0]

@@ -71,7 +71,7 @@ from .workflow import save
 
 MAX_PARTS = 8
 MAX_LIMIT = 4
-SEATS = ("self", "auto", "codex", "claude", "grok")
+SEATS = ("self", "auto", "codex", "claude", "grok", "copilot", "agy")
 MODES = ("read", "write")
 SCORE_FIELDS = {"parts", "limit", "defaults", "explore"}
 # What a part may set for itself, and a score may set for every part under "defaults".

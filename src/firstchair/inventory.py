@@ -2,7 +2,7 @@
 
 import shutil
 
-LIVE_PROVIDERS = ("codex", "claude", "grok")
+LIVE_PROVIDERS = ("codex", "claude", "grok", "copilot", "agy")
 OFFLINE_MODES = ("demo", "synthetic")
 
 

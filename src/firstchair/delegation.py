@@ -36,7 +36,10 @@ from pathlib import Path
 
 from . import cswap, outcomes
 from .accounts import CREDENTIAL_OVERRIDES, HOME_VARIABLE, account_environment, list_profiles
+from .agy_json import agy_cached_tokens, parse_agy_json, parse_agy_result
 from .claude_json import parse_claude_json
+from .copilot_jsonl import parse_copilot_jsonl
+from .copilot_jsonl import parse_usage_file as parse_copilot_usage_file
 from .codex_jsonl import CodexUsage, parse_codex_jsonl
 from .provider import ProviderError
 from .quota import read_quota
@@ -46,15 +49,25 @@ from .sessions import SESSION_ENV, require_owner, resolve_session
 from .usage import parse_usage
 from .versions import check_version, read_version
 
-DESCRIPTION = "Dispatch a bounded task to a Codex, Claude Code, or Grok worker in a git worktree."
-PROVIDERS = ("codex", "claude", "grok")
-LEAD_NAMES = {"claude": "Claude Code", "codex": "Codex", "grok": "Grok Build"}
+DESCRIPTION = (
+    "Dispatch a bounded task to a Codex, Claude Code, Grok Build, GitHub Copilot or "
+    "Antigravity worker in a git worktree."
+)
+PROVIDERS = ("codex", "claude", "grok", "copilot", "agy")
+LEAD_NAMES = {
+    "claude": "Claude Code", "codex": "Codex", "grok": "Grok Build",
+    "copilot": "GitHub Copilot CLI", "agy": "Antigravity CLI",
+}
 # auto never selects the lead. self is the explicit request for the lead's own provider.
+# Copilot and Antigravity come after the first three seats, so adding them
+# changes no existing lead's first choice.
 WORKER_ORDER = {
     # Automatic write selection never picks Grok. See GROK_WRITE_REFUSAL.
-    "claude": {"read": ("grok", "codex"), "write": ("codex",)},
-    "codex": {"read": ("grok", "claude"), "write": ("claude",)},
-    "grok": {"read": ("codex", "claude"), "write": ("codex", "claude")},
+    "claude": {"read": ("grok", "codex", "copilot", "agy"), "write": ("codex", "copilot", "agy")},
+    "codex": {"read": ("grok", "claude", "copilot", "agy"), "write": ("claude", "copilot", "agy")},
+    "grok": {"read": ("codex", "claude", "copilot", "agy"), "write": ("codex", "claude", "copilot", "agy")},
+    "copilot": {"read": ("grok", "codex", "claude", "agy"), "write": ("codex", "claude", "agy")},
+    "agy": {"read": ("grok", "codex", "claude", "copilot"), "write": ("codex", "claude", "copilot")},
 }
 MODES = ("read", "write")
 GROK_WRITE_REFUSAL = (
@@ -75,7 +88,19 @@ SECRET_STORES = (
     ".local/share/keyrings", ".mozilla", ".config/google-chrome", ".config/chromium",
     ".local/state/firstchair/accounts",
 )
-PROVIDER_HOMES = {"codex": ".codex", "claude": ".claude", "grok": ".grok"}
+PROVIDER_HOMES = {
+    "codex": ".codex", "claude": ".claude", "grok": ".grok", "copilot": ".copilot", "agy": ".gemini",
+}
+# Copilot reads no prompt from stdin in prompt mode, and a task in argv shows in the
+# process list and is capped at 128 KiB, so the prompt points at a private file.
+COPILOT_PROMPT = "Your full instructions are in the file {path}. Read that file first and follow it."
+# Antigravity's own permission rules: deny wins over allow and over the user's
+# settings.json, and a headless run cannot ask. A read worker loses commands,
+# file writes, URLs and MCP tools; a write worker keeps file writes.
+AGY_DENY = {
+    "read": ["command(*)", "write_file(/)", "read_url(*)", "execute_url(*)", "mcp(*)"],
+    "write": ["command(*)", "read_url(*)", "execute_url(*)", "mcp(*)"],
+}
 REPLY_LIMIT = 20_000
 USAGE_LOG_LIMIT = 2 * 1024 * 1024
 # Delegation logs and run records never travel into a worker's worktree.
@@ -407,6 +432,40 @@ def build_command(job: Job, prompt_file: Path, reply_file: Path) -> tuple[list[s
             argv += ["--effort", job.effort]
         return argv, True
 
+    if job.provider == "copilot":
+        # Installed Copilot CLI 1.0.117 --help: -p runs one prompt and exits, and in
+        # -p a tool request no rule allows is denied. Deny rules win over every
+        # allow. Shell, URLs and memory are always denied; a read worker also loses
+        # writes. Built-in MCP servers are off and the folder is not trusted, so its
+        # workspace MCP servers and hooks do not load.
+        argv = [
+            "copilot", "-p", COPILOT_PROMPT.format(path=prompt_file),
+            "--output-format", "json", "--no-auto-update", "--no-color", "--disable-builtin-mcps",
+            "--no-ask-user", "--disallow-temp-dir", "--add-dir", str(prompt_file.parent),
+            "--usage-output-file", str(prompt_file.parent / "usage.json"),
+            "--deny-tool", "shell", "--deny-tool", "url", "--deny-tool", "memory",
+        ]
+        argv += ["--allow-tool", "write"] if job.mode == "write" else ["--deny-tool", "write"]
+        if job.model:
+            argv += ["--model", job.model]
+        if job.effort:
+            argv += ["--reasoning-effort", job.effort]
+        return argv, False
+
+    if job.provider == "agy":
+        # Installed Antigravity CLI 1.5.20 --help: the prompt comes on stdin, and
+        # --settings applies settings.json keys for this run only.
+        settings = {"permissions": {"allow": [], "deny": AGY_DENY[job.mode]}}
+        argv = [
+            "agy", "--output-format", "json", "--disable-slash-commands",
+            "--settings", json.dumps(settings, separators=(",", ":")),
+        ]
+        if job.model:
+            argv += ["--model", job.model]
+        if job.effort:
+            argv += ["--effort", job.effort]
+        return argv, True
+
     if job.provider != "grok":
         raise DelegateError(f"unknown worker {job.provider}")
     # Grok's read-only sandbox needs bubblewrap, which cannot start on every host.
@@ -571,6 +630,34 @@ def read_claude_reply(runtime_dir: Path) -> tuple[str, CodexUsage, str | None]:
     return parsed.text, parsed.usage, parsed.model
 
 
+def read_structured_reply(job: Job, runtime_dir: Path) -> tuple[str, CodexUsage, str | None, dict[str, int]]:
+    """Copilot's or Antigravity's reply, usage, model and cache split, from the versioned parser."""
+    try:
+        version_result = subprocess.run(
+            VERSION_COMMANDS[job.provider], capture_output=True, timeout=5, check=True, text=True,
+        )
+        version = read_version(job.provider, version_result.stdout)
+        output = (runtime_dir / "stdout.log").read_bytes()
+        if len(output) > USAGE_LOG_LIMIT:
+            raise ProviderError("malformed_response")
+        if job.provider == "copilot":
+            usage_path = runtime_dir / "usage.json"
+            raw = usage_path.read_bytes() if usage_path.is_file() else None
+            parsed = parse_copilot_jsonl(output, version=version, returncode=0, usage_file=raw)
+            _, cached = parse_copilot_usage_file(raw)
+        else:
+            parsed = parse_agy_json(output, version=version, returncode=0)
+            cached = agy_cached_tokens(parse_agy_result(output))
+    except (OSError, ValueError, subprocess.SubprocessError, ProviderError):
+        raise ProviderError("malformed_response") from None
+    cache: dict[str, int] = {}
+    usage = parsed.usage
+    if usage.provenance == "measured" and usage.input_tokens is not None and cached is not None:
+        # Both count cached input inside input_tokens, as Codex does.
+        cache = {"cached_input_tokens": min(cached, usage.input_tokens), "total_input_tokens": usage.input_tokens}
+    return parsed.text, usage, parsed.model, cache
+
+
 def worker_usage(job: Job, returncode: int | None, runtime_dir: Path) -> CodexUsage:
     """Report only telemetry recognized by the versioned offline parser."""
     if job.provider == "grok" and returncode == 0:
@@ -646,7 +733,7 @@ def cache_split(job: Job, usage: CodexUsage, runtime_dir: Path) -> dict[str, int
     ``total_input_tokens`` is everything sent, cache included, so runs can be
     compared across providers that count cached input differently.
     """
-    if usage.provenance != "measured" or usage.input_tokens is None:
+    if usage.provenance != "measured" or usage.input_tokens is None or job.provider not in CACHE_FIELDS:
         return {}
     result = _final_result(job, runtime_dir)
     reported = result.get("usage") if result else None
@@ -684,7 +771,7 @@ def confinement(job: Job, hidden: list[str], env: dict[str, str]) -> list[str]:
     if bwrap is None:
         raise DelegateError("--confine needs bubblewrap (bwrap) on PATH")
     home = Path.home().resolve()
-    own_home = env.get(HOME_VARIABLE[job.provider])
+    own_home = env.get(HOME_VARIABLE.get(job.provider, ""))
     keep = {job.worktree.resolve()}
     keep.add(Path(own_home).expanduser().resolve() if own_home else home / PROVIDER_HOMES[job.provider])
     main = state_root(job.repo).resolve()
@@ -874,6 +961,8 @@ VERSION_COMMANDS = {
     "codex": ["codex", "--version"],
     "claude": ["claude", "--version"],
     "grok": ["grok", "--no-auto-update", "--version"],
+    "copilot": ["copilot", "--version"],
+    "agy": ["agy", "--version"],
 }
 _versions: dict[tuple[str, str], str | None] = {}
 
@@ -1234,15 +1323,22 @@ def launch_job(
                 usage = worker_usage(job, code, runtime_dir)
                 reply = ""
                 accepted = code == 0
+                structured: dict[str, int] | None = None
                 if code == 0 and provider == "claude":
                     try:
                         reply, usage, model_used = read_claude_reply(runtime_dir)
                     except ProviderError:
                         accepted = False
+                elif code == 0 and provider in {"copilot", "agy"}:
+                    # As for Claude, only the versioned parser accepts a reply.
+                    try:
+                        reply, usage, model_used, structured = read_structured_reply(job, runtime_dir)
+                    except ProviderError:
+                        accepted = False
                 elif code == 0:
                     reply = extract_reply(job, reply_file, runtime_dir)
                 if accepted:
-                    cache = cache_split(job, usage, runtime_dir)
+                    cache = structured if structured is not None else cache_split(job, usage, runtime_dir)
                 if not accepted:
                     # The logs go with the temporary directory. Keep the end for diagnosis.
                     with contextlib.suppress(OSError):

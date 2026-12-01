@@ -55,7 +55,7 @@ DEFAULT_TIMEOUT = 1800.0
 CHECK_TIMEOUT = 600.0
 # The most of each contestant's diff a judge is shown.
 JUDGE_DIFF_CHARS = 24_000
-_SEAT = re.compile(r"^(codex|claude|grok)(?::([A-Za-z0-9._/@\[\]-]{1,128}))?(?::([a-z]{1,16}))?$")
+_SEAT = re.compile(r"^(codex|claude|grok|copilot|agy)(?::([A-Za-z0-9._/@\[\]-]{1,128}))?(?::([a-z]{1,16}))?$")
 _WINNER = re.compile(r"^\W*winner\W*:\W*(a|b|tie)\W*$", re.IGNORECASE)
 
 JUDGE_TASK = """\
@@ -105,7 +105,7 @@ class Task:
 def parse_contestant(text: str) -> Contestant:
     match = _SEAT.fullmatch(text)
     if not match:
-        raise DelegateError(f"seat {text} must be provider[:model[:effort]] with provider codex, claude or grok")
+        raise DelegateError(f"seat {text} must be provider[:model[:effort]] with provider {', '.join(PROVIDERS)}")
     return Contestant(match.group(1), match.group(2), match.group(3))
 
 
