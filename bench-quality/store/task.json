@@ -1,0 +1,7 @@
+{
+ "kind": "fix",
+ "timeout": 1200,
+ "check": "python3 -B score.py",
+ "task": "The key-value store in this repository does not behave as SPEC.md says. Users report several unrelated bugs, but nobody has a full list. Find and fix every difference from the spec. Keep the public API and module names. Hidden tests check every rule in the spec; tests/ holds a few visible ones. Python 3 standard library only. Keep the code readable.",
+ "verify": "python3 -B -m unittest discover -s tests -q"
+}

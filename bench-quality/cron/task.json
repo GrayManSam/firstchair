@@ -1,0 +1,7 @@
+{
+ "kind": "implement",
+ "timeout": 1200,
+ "check": "python3 -B score.py",
+ "task": "Implement next_run in cronlib.py exactly as SPEC.md describes. Hidden tests check every rule in the spec; tests/ holds a few visible ones. Python 3 standard library only. Keep the code readable.",
+ "verify": "python3 -B -m unittest discover -s tests -q"
+}

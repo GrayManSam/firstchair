@@ -1,0 +1,2 @@
+{"kind": "fix", "timeout": 900, "check": "python3 -m unittest discover -s tests -q",
+ "task": "intervals.py has a merge_intervals(intervals) function that is buggy. It must return a new list of [start, end] pairs, sorted by start, where overlapping or touching intervals (end == next start) are merged. Input may be unsorted, may be empty, may contain nested intervals, and must not be mutated. Fix the function and make sure tests/test_intervals.py passes. Use only the standard library."}

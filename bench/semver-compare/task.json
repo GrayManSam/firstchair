@@ -1,0 +1,2 @@
+{"kind": "implement", "timeout": 900, "check": "python3 -m unittest discover -s tests -q",
+ "task": "Implement compare(a, b) in semver.py following Semantic Versioning 2.0.0 precedence rules. Return -1, 0 or 1. Versions look like MAJOR.MINOR.PATCH with optional -prerelease and +build parts. Build metadata is ignored for precedence. Raise ValueError for invalid versions (missing parts, leading zeros in numeric identifiers, empty identifiers, non-numeric core). Make tests/test_semver.py pass. Standard library only."}
