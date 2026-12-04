@@ -104,7 +104,9 @@ class LivePolicyTests(unittest.TestCase):
         self.assertTrue(use_stdin)
         self.assertEqual(argv[argv.index("--sandbox") + 1], "read-only")
         configs = {argv[i + 1] for i, flag in enumerate(argv) if flag == "--config"}
-        self.assertEqual(configs, {"mcp_servers={}", "features.plugins=false", "features.apps=false"})
+        self.assertEqual(configs, {
+            "mcp_servers={}", "features.plugins=false", "features.apps=false", "features.shell_snapshot=false",
+        })
 
         for directory, tools in [(None, ""), (workspace, "Read,Grep,Glob")]:
             with self.subTest(workspace=directory):

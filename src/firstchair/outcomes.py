@@ -38,6 +38,9 @@ SOURCES = ("work", "bench", "grade", "trial")
 TRIAL_ENV = "FIRSTCHAIR_TRIAL"
 # The sources a lead may move a past run between. Bench and grade runs keep theirs.
 RECLASSIFIABLE = ("work", "trial")
+# Failures where the provider refused the run (out of usage, signed out). They say
+# nothing about how well the provider works, so the report counts them apart.
+REFUSALS = ("rate_limited", "authorization_failed")
 # Who judged a run, strongest first. A stronger judge's verdict stands over a
 # weaker one whatever the order: the lead's own word beats what Firstchair
 # read from a merge, which beats a reviewer's verdict, which beats a grader's.
@@ -230,7 +233,8 @@ def summarize(
         )
         groups[key].append(run)
     rows = []
-    for (provider, model, effort, group_kind), members in sorted(groups.items()):
+    for (provider, model, effort, group_kind), everyone in sorted(groups.items()):
+        members = [run for run in everyone if run.get("failure") not in REFUSALS]
         completed = sum(1 for run in members if run.get("status") == "completed")
         judged = [run for run in members if run.get("verdict") in VERDICTS]
         accepted = sum(1 for run in judged if run["verdict"] == "accepted")
@@ -243,6 +247,7 @@ def summarize(
         rows.append({
             "provider": provider, "model": model, "effort": effort, "kind": group_kind,
             "runs": len(members),
+            "refused": len(everyone) - len(members),
             "completed": _rate(completed, len(members)),
             "judged": len(judged),
             "accepted": _rate(accepted, len(judged)),

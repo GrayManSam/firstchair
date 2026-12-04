@@ -140,6 +140,38 @@ class AgyReplyTests(unittest.TestCase):
             parse_agy_json(b'{"status": "SUCCESS", "response": "x"}', version="2.0.0", returncode=0)
 
 
+class AgyFailureTests(unittest.TestCase):
+    """The stderr line Antigravity 1.5.24 printed when its quota ran out, with invented values."""
+
+    QUOTA = (
+        b"error: Individual quota reached. Resets in 1h0m0s.\n"
+        b'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): invented","status":"RESOURCE_EXHAUSTED",'
+        b'"error_code":429,"code_kind":"http","retryable":true,"error_id":"invented-1"}\n'
+    )
+
+    def test_a_used_up_quota_is_rate_limited(self):
+        self.assertEqual(agy_json.agy_failure(self.QUOTA), "rate_limited")
+        self.assertEqual(agy_json.agy_failure(b'AGY_ERROR: {"error_code": 429}'), "rate_limited")
+
+    def test_anything_else_is_a_provider_exit(self):
+        for stderr in (b"", b"panic: invented", b"AGY_ERROR: {", b"AGY_ERROR: []",
+                       b'AGY_ERROR: {"status": "INTERNAL", "error_code": 500}',
+                       b'AGY_ERROR: {"error_code": "429"}', b'note: {"status": "RESOURCE_EXHAUSTED"}'):
+            with self.subTest(stderr=stderr):
+                self.assertEqual(agy_json.agy_failure(stderr), "provider_exit")
+
+    def test_the_worker_reads_the_refusal_from_stderr(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            runtime = Path(folder)
+            (runtime / "stdout.log").write_bytes(b"")
+            (runtime / "stderr.log").write_bytes(self.QUOTA)
+            self.assertEqual(delegate.worker_failure("agy", 3, runtime), "rate_limited")
+            (runtime / "stderr.log").write_bytes(b"boom")
+            self.assertEqual(delegate.worker_failure("agy", 3, runtime), "provider_exit")
+            self.assertEqual(delegate.worker_failure("agy", 0, runtime), "malformed_response")
+
+
 CONVERSATION = "0f0f0f0f-1111-4222-8333-444455556666"
 
 
@@ -300,10 +332,13 @@ class WorkerCommandTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("--usage-output-file") + 1], "/rt/usage.json")
         for flag in ("--no-ask-user", "--disable-builtin-mcps", "--disallow-temp-dir", "--no-auto-update"):
             self.assertIn(flag, argv)
+        # Token deltas once pushed a long write job's output past the cap.
+        self.assertEqual(argv[argv.index("--stream") + 1], "off")
 
     def test_copilot_write_worker_may_write_and_nothing_else(self):
         job = self._job("copilot", "write", model="m", effort="high")
         argv, _ = delegate.build_command(job, Path("/rt/prompt.md"), Path("/o"))
+        self.assertEqual(argv[argv.index("--stream") + 1], "off")
         self.assertEqual(self._denied(argv), {"shell", "url", "memory"})
         self.assertEqual(argv[argv.index("--allow-tool") + 1], "write")
         self.assertEqual(argv[argv.index("--model") + 1], "m")
@@ -333,6 +368,7 @@ class WorkerCommandTests(unittest.TestCase):
         argv, use_stdin = live.build_command("copilot", Path("/w"), Path("/rt/prompt.md"))
         self.assertFalse(use_stdin)
         self.assertEqual(self._denied(list(argv)), {"shell", "url", "memory", "write"})
+        self.assertEqual(argv[argv.index("--stream") + 1], "off")
         argv, use_stdin = live.build_command("agy", Path("/w"), Path("/rt/prompt.md"))
         self.assertTrue(use_stdin)
         rules = json.loads(argv[argv.index("--settings") + 1])["permissions"]

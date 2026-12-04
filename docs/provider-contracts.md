@@ -8,10 +8,10 @@ one inside the compatible range in `src/firstchair/versions.py`.
 
 | Provider | Verified | Command | Prompt |
 | --- | --- | --- | --- |
-| Codex CLI | 0.170.0, 0.171.0 | `codex --ask-for-approval never exec --ephemeral --sandbox read-only --skip-git-repo-check --color never --config mcp_servers={} --config features.plugins=false --config features.apps=false --json -` | stdin |
+| Codex CLI | 0.170.0, 0.171.0 | `codex --ask-for-approval never exec --ephemeral --sandbox read-only --skip-git-repo-check --color never --config mcp_servers={} --config features.plugins=false --config features.apps=false --config features.shell_snapshot=false --json -` | stdin |
 | Claude Code | 2.1.328, 2.1.329 | `claude -p --output-format json --no-session-persistence --setting-sources "" --strict-mcp-config --mcp-config '{"mcpServers":{}}' --tools TOOLS --permission-mode dontAsk` | stdin |
 | Grok Build | 1.0.77 | `grok --no-auto-update --prompt-file FILE --output-format streaming-json --no-subagents --disable-web-search --sandbox workspace --permission-mode dontAsk --tools TOOLS --deny mcp__* --deny Edit --deny Write --deny Bash --deny run_terminal_command --deny WebFetch` | file |
-| GitHub Copilot CLI | 1.0.117 | `copilot -p "…instructions are in the file FILE…" --output-format json --no-auto-update --no-color --disable-builtin-mcps --no-ask-user --disallow-temp-dir --add-dir DIR --usage-output-file DIR/usage.json --deny-tool shell --deny-tool write --deny-tool url --deny-tool memory` | file (`-p` ignores stdin) |
+| GitHub Copilot CLI | 1.0.117 | `copilot -p "…instructions are in the file FILE…" --output-format json --no-auto-update --no-color --disable-builtin-mcps --no-ask-user --disallow-temp-dir --add-dir DIR --usage-output-file DIR/usage.json --stream off --deny-tool shell --deny-tool write --deny-tool url --deny-tool memory` | file (`-p` ignores stdin) |
 | Antigravity CLI | 1.5.20 | `agy --output-format json --disable-slash-commands --settings '{"permissions":{"allow":[],"deny":["command(*)","write_file(/)","read_url(*)","execute_url(*)","mcp(*)"]}}'` | stdin |
 
 `TOOLS` is empty without `--workspace`. With a workspace it is
@@ -283,7 +283,21 @@ streaming-json modes. A message starting "Not signed in" is
 `authorization_failed`. No Grok out-of-usage output has been seen, so other
 failures stay `provider_exit`. Copilot CLI 1.0.117 and Antigravity 1.5.21
 still answered with an empty home folder (their sign-in is found outside
-it), so their refusal output has not been captured either.
+it), so their refused sign-in output has not been captured.
+
+Antigravity 1.5.24 with its quota used up exits 3, prints nothing on
+stdout, and writes one line to stderr: `AGY_ERROR: ` followed by a JSON
+object with `"status":"RESOURCE_EXHAUSTED"` and `"error_code":429`. Either
+field makes the run `rate_limited`, which rests the account. The message
+is not kept. No Copilot out-of-usage output has been seen.
+
+Copilot CLI 1.0.117 streams one `assistant.tool_call_delta` or
+`assistant.reasoning_delta` event per chunk by default. A write job that
+wrote about 600 lines printed more than 2 MiB of them, and its good reply
+was refused as `malformed_response`. Every Copilot command passes
+`--stream off`, which drops the delta events and leaves the
+`assistant.message` and `result` events the parser reads (checked on
+1.0.117). A Copilot or Antigravity worker's output is read up to 32 MiB.
 
 ### Grok Build 1.0.77
 

@@ -34,6 +34,38 @@ def parse_agy_result(output: bytes) -> dict[str, object]:
     return result
 
 
+# The line Antigravity 1.5.24 writes to stderr when a run is refused, followed by JSON.
+ERROR_PREFIX = "AGY_ERROR:"
+
+
+def agy_failure(stderr: bytes) -> str:
+    """A failed run's cause as a code. The provider's message is never kept.
+
+    Seen on 1.5.24, exit code 3: ``AGY_ERROR: {"status":"RESOURCE_EXHAUSTED",
+    "error_code":429,...}`` when the account's quota is used up. Only that case
+    is recognized; a refused sign-in has not been seen yet and stays ``provider_exit``.
+    """
+    try:
+        text = stderr.decode("utf-8", errors="replace")
+    except (AttributeError, ValueError):
+        return "provider_exit"
+    for line in text.split("\n"):
+        line = line.strip()
+        if not line.startswith(ERROR_PREFIX):
+            continue
+        try:
+            detail = load_json(line[len(ERROR_PREFIX):].strip())
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(detail, dict):
+            continue
+        if detail.get("status") == "RESOURCE_EXHAUSTED" or (
+            type(detail.get("error_code")) is int and detail.get("error_code") == 429
+        ):
+            return "rate_limited"
+    return "provider_exit"
+
+
 def agy_cached_tokens(result: dict[str, object]) -> int | None:
     usage = result.get("usage")
     count = usage.get("cache_read_tokens") if isinstance(usage, dict) else None

@@ -100,8 +100,14 @@ The conductor starts another Grok process when the seat is `self`.
       `model_used`: a requested model, or Codex's default from `app-server`.
 - [ ] Read the model Codex and Antigravity actually used, if a later CLI
       version names it in its output.
-- [ ] Recognize Grok, Copilot and Antigravity out-of-usage output, and
-      Copilot and Antigravity refused sign-ins, once each has been seen.
+- [x] Recognize Antigravity's used-up quota (seen on 1.5.24), rest the
+      account, and keep refused runs out of `stats` and bench grades.
+- [ ] Recognize Grok and Copilot out-of-usage output, and Copilot and
+      Antigravity refused sign-ins, once each has been seen.
+- [x] Send a write worker back with the output of a failing `--verify`
+      command, so workers without a shell can fix what they cannot run.
+- [x] Skip bench seats whose account is resting, used up or over budget,
+      and stop giving a seat tasks once its provider refuses it.
 - [x] Report outcomes by provider, model, effort and kind, with sample sizes
       and intervals (`firstchair stats`).
 - [x] Show the report in the console (`o`, or `fchair stats`).

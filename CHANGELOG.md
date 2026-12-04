@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- `--verify COMMAND` on `delegate run` (and `verify` on score parts and
+  bench tasks) runs the project's visible tests after a write worker and
+  sends the worker back with the failing output, up to `--verify-rounds`
+  times (default 2). Claude Code, Copilot and Antigravity workers have no
+  shell, so this is how they find a crash they could not run. In a bench,
+  a Claude Code spreadsheet engine lost 21 of 31 hidden tests to one wrong
+  line that any test run would have shown.
+- Antigravity's used-up quota (`AGY_ERROR` with `RESOURCE_EXHAUSTED` /
+  429 on stderr) is `rate_limited`, so the account rests. Outcomes record
+  the failure code, and `stats` counts refused runs apart instead of as
+  incomplete work.
+- `bench` checks each seat's account before it starts, leaves out resting,
+  used-up and over-budget seats (`--allow-over-budget`), stops giving a
+  seat tasks once its provider refuses it, and does not grade a refused run.
+- Copilot runs pass `--stream off`. Its token-delta events pushed a long
+  write job's output past the 2 MiB cap and a good reply was refused.
+  Copilot and Antigravity output is now read up to 32 MiB.
+- Codex runs turn off `features.shell_snapshot`. The snapshot ran the user's
+  interactive shell startup files, which could put back secrets Firstchair
+  had removed from a worker's environment. Workers also no longer inherit
+  `FIRSTCHAIR_TRIAL`.
 - Trial runs stay out of the evidence. `--trial` on `delegate run`,
   `conduct run` and `conduct resume`, or `FIRSTCHAIR_TRIAL=1`, files a
   run's outcome with source `trial`: kept, but left out of `firstchair

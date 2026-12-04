@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -55,6 +56,10 @@ if args[args.index("--sandbox") + 1] == "workspace-write":
 reply = Path(args[args.index("--output-last-message") + 1])
 reply.write_text(os.environ.get("FAKE_CODEX_REPLY", "## Summary\\nfake codex reply\\n"))
 print('{"type":"thread.started","thread_id":"fixture"}')
+model = args[args.index("--model") + 1] if "--model" in args else None
+if model is not None and model == os.environ.get("FAKE_REFUSE_MODEL"):
+    print(json.dumps({"type": "turn.failed", "error": {"message": "You have hit your usage limit."}}))
+    sys.exit(1)
 for event in (
     {"type": "turn.started"},
     {"type": "item.completed", "item": {"id": "fake", "type": "agent_message", "text": "Fixture"}},
@@ -773,6 +778,75 @@ class BenchTests(Fixture):
         self.assertFalse(list((self.temp / "worktrees").glob("*/bench-*")))
 
 
+    def _two_task_suite(self, verify=None):
+        suite = self._suite()
+        second = suite / "edit2"
+        shutil.copytree(suite / "edit", second)
+        if verify is not None:
+            for task in (suite / "edit", second):
+                spec = json.loads((task / "task.json").read_text())
+                (task / "task.json").write_text(json.dumps({**spec, "verify": verify}))
+        return str(suite)
+
+    def test_a_refused_seat_is_not_graded_and_gets_no_more_tasks(self):
+        suite = self._two_task_suite()
+        with mock.patch.dict(os.environ, {"FAKE_REFUSE_MODEL": "spent-model"}):
+            code, out, error = self._cli(
+                "bench", "--repo", str(self.repo), "run", "--suite", suite, "--seat", "codex",
+                "--seat", "codex:spent-model", "--repeat", "1", "--yes",
+            )
+        self.assertEqual(code, 0, error)
+        result = json.loads(out)
+        spent = [run for run in result["runs"] if run["seat"] == "codex:spent-model"]
+        self.assertEqual([run["status"] for run in spent], ["refused", "skipped"])
+        self.assertNotIn("tests", spent[0])
+        rows = {row["seat"]: row for row in result["seats"]}
+        self.assertEqual((rows["codex:spent-model"]["refused"], rows["codex:spent-model"]["skipped"],
+                          rows["codex:spent-model"]["tested"]), (1, 1, 0))
+        self.assertEqual(rows["codex"]["tests_passed"], 2)
+        # The refusal is filed with its code and kept out of the completion rate.
+        refused = [run for run in self._runs() if run.get("failure") == "rate_limited"]
+        self.assertEqual(len(refused), 1)
+        groups = outcomes.summarize(outcomes.read(self.repo / ".firstchair"), source="bench")["groups"]
+        spent_group = [group for group in groups if group["model"] == "spent-model"][0]
+        self.assertEqual((spent_group["runs"], spent_group["refused"]), (0, 1))
+
+    def test_a_resting_account_keeps_its_seat_out(self):
+        from firstchair import rotation
+
+        rotation.record(rotation.ledger_path(), "codex", rotation.Policy(), now=time.time(), error="rate_limited")
+        suite = self._two_task_suite()
+        code, out, error = self._cli(
+            "bench", "--repo", str(self.repo), "plan", "--suite", suite, "--seat", "codex", "--repeat", "1",
+        )
+        self.assertEqual(code, 0, error)
+        self.assertEqual(json.loads(out)["accounts"]["codex"]["status"], "cooling_down")
+        code, out, error = self._cli(
+            "bench", "--repo", str(self.repo), "run", "--suite", suite, "--seat", "codex", "--repeat", "1", "--yes",
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("codex cooling_down", error)
+        self.assertEqual(self._runs(), [])
+
+    def test_a_task_verify_runs_unless_turned_off(self):
+        suite = self._two_task_suite(verify="test -f edited.txt")
+        code, out, error = self._cli(
+            "bench", "--repo", str(self.repo), "run", "--suite", suite, "--seat", "codex", "--repeat", "1", "--yes",
+        )
+        self.assertEqual(code, 0, error)
+        runs = json.loads(out)["runs"]
+        self.assertEqual([run["verify"] for run in runs], [{"rounds": 0, "passed": True}] * 2)
+        code, out, error = self._cli(
+            "bench", "--repo", str(self.repo), "run", "--suite", suite, "--seat", "codex", "--repeat", "1",
+            "--yes", "--verify-rounds", "0",
+        )
+        self.assertEqual(code, 0, error)
+        self.assertFalse(any("verify" in run for run in json.loads(out)["runs"]))
+        code, _, error = self._cli(
+            "bench", "--repo", str(self.repo), "plan", "--suite", suite, "--seat", "codex", "--verify-rounds", "9",
+        )
+        self.assertEqual(code, 2)
+
 
 class ReviewFindingsRegressionTests(Fixture):
     def test_a_long_review_keeps_its_verdict(self):
@@ -880,7 +954,8 @@ class TrialTests(Fixture):
         code, _, error = self._conduct("run", "--lead", "claude", "--name", "t", "--score", score, "--trial")
         self.assertEqual(code, 0, error)
         self.assertEqual({self._run(name)["source"] for name in ("a", "b")}, {"trial"})
-        self.assertNotIn(outcomes.TRIAL_ENV, os.environ)
+        # Not assertNotIn: its failure message prints the whole environment, secrets included.
+        self.assertIsNone(os.environ.get(outcomes.TRIAL_ENV))
 
     def test_a_past_run_can_be_moved_to_trials_and_back_without_rewriting_the_ledger(self):
         for name in ("one", "two"):

@@ -52,6 +52,11 @@ time.sleep(float(os.environ.get("FAKE_WORKER_SLEEP", "0")))
 sys.stderr.write(os.environ.get("FAKE_WORKER_STDERR", ""))
 if args[args.index("--sandbox") + 1] == "workspace-write":
     (cwd / "added.txt").write_text("invented change\\n")
+    if "Follow-up:" in prompt:
+        (cwd / "fixed.txt").write_text("invented fix\\n")
+if "FAKE_PROMPT_LOG" in os.environ:
+    with open(os.environ["FAKE_PROMPT_LOG"], "a") as log:
+        log.write(json.dumps(prompt) + "\\n")
 reply.write_text("## Summary\\nfake codex saw " + str(len(prompt)) + " bytes\\n")
 print('{"type":"thread.started","thread_id":"fixture"}')
 if "FAKE_CODEX_REFUSAL" in os.environ:
@@ -441,7 +446,7 @@ class DelegateTests(unittest.TestCase):
         self.assertIn("workspace-write", argv)
         self.assertEqual(argv[-1], "-")
         self.assertIn('model_reasoning_effort="high"', argv)
-        for config in ("mcp_servers={}", "features.plugins=false", "features.apps=false"):
+        for config in ("mcp_servers={}", "features.plugins=false", "features.apps=false", "features.shell_snapshot=false"):
             self.assertEqual(argv[argv.index(config) - 1], "--config")
         grok = delegate.Job(
             provider="grok", mode="read", name="n", repo=Path("/r"), worktree=Path("/w"),
@@ -472,6 +477,7 @@ class DelegateTests(unittest.TestCase):
             "FIXTURE_API_KEY": "invented-secret-value", "FIXTURE_TOKEN": "invented-secret-value",
             "XAI_API_KEY": "invented-secret-value", "SSH_AUTH_SOCK": "/invented/agent.sock",
             "FIXTURE_MESSAGING_SOCKET": "/invented/lead.sock", "DATABASE_URL": "invented://u:p@h/d",
+            "FIRSTCHAIR_TRIAL": "1",
         }
         with mock.patch.dict(os.environ, lead):
             code, output, error = self._main("run", "codex", "--name", "env", "Inspect the README")
@@ -479,6 +485,65 @@ class DelegateTests(unittest.TestCase):
         seen = set(json.loads(dump.read_text())["env"])
         self.assertLessEqual({"PATH", "FIXTURE_PLAIN", "GIT_AUTHOR_NAME"}, seen)
         self.assertFalse(seen & (set(lead) - {"FAKE_WORKER_DUMP", "FIXTURE_PLAIN"}))
+
+    def _verify(self, *extra):
+        prompts = self.temp / "prompts.jsonl"
+        with mock.patch.dict(os.environ, {"FAKE_PROMPT_LOG": str(prompts)}):
+            code, output, error = self._main(
+                "run", "codex", "--mode", "write", "--name", "verified",
+                "--verify", "test -f fixed.txt || { echo invented-failure-detail; exit 1; }", *extra, "Fix it",
+            )
+        self.assertEqual(code, 0, error)
+        sent = [json.loads(line) for line in prompts.read_text().splitlines()] if prompts.exists() else []
+        return json.loads(output), sent
+
+    def test_a_failed_verify_sends_the_worker_back_with_its_output(self):
+        summary, prompts = self._verify()
+        self.assertEqual(len(prompts), 2)
+        self.assertIn("the lead runs this command in the worktree: test -f fixed.txt", prompts[0])
+        self.assertNotIn("Follow-up:", prompts[0])
+        self.assertIn("Follow-up:", prompts[1])
+        self.assertIn("<verify-output>\ninvented-failure-detail", prompts[1])
+        self.assertEqual(summary["status"], "completed")
+        self.assertEqual(summary["verify"]["passed"], True)
+        self.assertEqual([run["exit_code"] for run in summary["verify"]["rounds"]], [1, 0])
+        # Both rounds' tokens count.
+        self.assertEqual((summary["usage"]["input_tokens"], summary["usage"]["output_tokens"]), (84, 16))
+        self.assertTrue((Path(summary["worktree"]) / "fixed.txt").exists())
+        from firstchair import outcomes
+
+        event = [e for e in outcomes.read(self.repo / ".firstchair") if e.get("event") == "outcome"][-1]
+        self.assertEqual((event["verify_rounds"], event["verify_passed"]), (1, True))
+
+    def test_verify_stops_after_its_rounds(self):
+        summary, prompts = self._verify("--verify-rounds", "0")
+        self.assertEqual(len(prompts), 1)
+        self.assertEqual(summary["verify"]["passed"], False)
+        self.assertEqual(summary["status"], "completed")
+
+    def test_verify_leaves_nothing_behind_and_skips_read_jobs(self):
+        prompts = self.temp / "prompts.jsonl"
+        with mock.patch.dict(os.environ, {"FAKE_PROMPT_LOG": str(prompts)}):
+            code, output, error = self._main(
+                "run", "codex", "--mode", "write", "--name", "tidy", "--verify", "touch made-by-verify.txt", "Fix it",
+            )
+            self.assertEqual(code, 0, error)
+            summary = json.loads(output)
+            self.assertEqual(summary["verify"]["passed"], True)
+            self.assertFalse((Path(summary["worktree"]) / "made-by-verify.txt").exists())
+            code, output, error = self._main("run", "codex", "--name", "reader", "--verify", "false", "Look")
+        self.assertEqual(code, 0, error)
+        self.assertNotIn("verify", json.loads(output))
+        self.assertNotIn("the lead runs this command", json.loads(prompts.read_text().splitlines()[-1]))
+
+    def test_verify_rounds_are_checked(self):
+        for extra in (("--verify-rounds", "4"), ("--verify-rounds", "-1")):
+            code, _, error = self._main("run", "codex", "--mode", "write", "--name", "bad",
+                                        "--verify", "true", *extra, "x")
+            self.assertEqual(code, 2, error)
+        code, _, error = self._main("run", "codex", "--mode", "write", "--name", "bad", "--verify-rounds", "1", "x")
+        self.assertEqual(code, 2)
+        self.assertIn("verify", error)
 
     def test_prompt_names_the_project_and_no_firstchair_test_command(self):
         dump = self.temp / "dump.json"

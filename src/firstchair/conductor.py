@@ -54,6 +54,7 @@ from .delegation import (
     Terminated,
     _on_sigterm,
     check_name,
+    MAX_VERIFY_ROUNDS,
     check_prepare,
     delegations_root,
     git,
@@ -80,6 +81,7 @@ SCORE_FIELDS = {"parts", "limit", "defaults", "explore"}
 # What a part may set for itself, and a score may set for every part under "defaults".
 OPTION_FIELDS = {
     "base", "confine", "hide", "model", "effort", "prepare", "keep_logs", "prompt", "check", "grade",
+    "verify", "verify_rounds",
 }
 PART_FIELDS = {
     "name", "seat", "mode", "task", "timeout", "after", "kind", "paths", "context", "builds_on",
@@ -120,6 +122,8 @@ class Part:
     prompt: str | None = None
     check: str | None = None
     grade: bool = False
+    verify: str | None = None
+    verify_rounds: int | None = None
     kind: str | None = None
     paths: tuple[str, ...] = ()
     context: str = "reply"
@@ -152,17 +156,22 @@ def parse_limit(text: str) -> int:
 def read_options(raw: dict[str, object], where: str) -> dict[str, object]:
     """Check the worker options of one part, or of the score's defaults."""
     options: dict[str, object] = {}
-    for field in ("base", "model", "effort", "prepare", "check", "prompt"):
+    for field in ("base", "model", "effort", "prepare", "check", "verify", "prompt"):
         if field in raw:
             value = raw[field]
             if not isinstance(value, str) or not value.strip():
                 raise DelegateError(f"{field} in {where} must be text")
-            if field in {"prepare", "check"}:
+            if field in {"prepare", "check", "verify"}:
                 options[field] = check_prepare(value, f"--{field}")
             elif field == "prompt" and value.strip() not in PROMPT_TEMPLATES:
                 raise DelegateError(f"prompt in {where} must be one of {', '.join(PROMPT_TEMPLATES)}")
             else:
                 options[field] = value.strip()
+    if "verify_rounds" in raw:
+        rounds = raw["verify_rounds"]
+        if type(rounds) is not int or not 0 <= rounds <= MAX_VERIFY_ROUNDS:
+            raise DelegateError(f"verify_rounds in {where} must be 0 through {MAX_VERIFY_ROUNDS}")
+        options["verify_rounds"] = rounds
     for field in ("confine", "keep_logs", "grade"):
         if field in raw:
             if type(raw[field]) is not bool:
@@ -490,7 +499,7 @@ def plan_score(
             item["base"] = part.base
         if part.confine or part.hide:
             item["confined"] = True
-        for field in ("model", "effort", "prepare"):
+        for field in ("model", "effort", "prepare", "verify", "verify_rounds"):
             if getattr(part, field) is not None:
                 item[field] = getattr(part, field)
         resolved.append(item)
@@ -691,6 +700,7 @@ def _launch_part(
         keep_logs=part.keep_logs,
         allow_grok_write=allow_grok_write, session=session, rotate_accounts=rotate_accounts,
         kind=part.kind, paths=list(part.paths), prompt_template=part.prompt, check=part.check,
+        verify=part.verify, verify_rounds=part.verify_rounds,
         grade=part.grade, score=score, after=part.after,
         context=part.context if part.after is not None else None, builds_on=part.builds_on,
         builds_on_run=builds_on_run,

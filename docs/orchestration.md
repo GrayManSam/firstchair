@@ -304,6 +304,34 @@ it changes become part of the job's edits. The worker's prompt names the
 command. When it fails or times out no worker starts, and the summary shows
 its exit code under `prepare` and the end of its stderr.
 
+### Send a worker back when the tests fail
+
+Codex runs shell commands in its sandbox, so it can run the tests as it
+works. Claude Code, Copilot and Antigravity write workers get file tools
+only. `--verify COMMAND` closes that gap without giving them a shell: after
+a write worker finishes, the lead runs the command in the worktree, the same
+way it runs `--prepare` (outside the worker's sandbox, with its secret-free
+environment, through `/bin/sh`). When it fails, the worker starts again on
+the same worktree with the task and the last 6,000 characters of the
+command's output, quoted as untrusted, and secret values redacted.
+`--verify-rounds N` (0 to 3, default 2) caps how many times. The rounds
+share the job's timeout, the command gets at most 10 minutes, and files it
+creates are removed so they never count as the worker's edits. The worker's
+prompt names the command, so it can add tests that the command finds.
+
+```sh
+firstchair delegate run claude --mode write --name parser-fix \
+  --verify 'python3 -m unittest discover -s tests' "Fix the parser"
+```
+
+The summary's `verify` holds each round's exit code and whether the last
+one passed. The ledger records `verify_rounds` (times sent back) and
+`verify_passed`. A score part or its `defaults` take `verify` and
+`verify_rounds`, and a bench task takes `verify`. Read jobs ignore it.
+`--verify` is not `--check`: a check runs once, after everything, and
+records a test result. Use both to make a worker fix its work against
+visible tests and grade it with another command.
+
 `delegate finish NAME` refuses a job with uncommitted edits unless the lead
 collected them, or applied them with `delegate apply` and nothing changed
 since. `--force` discards edits nobody has taken.
@@ -504,7 +532,20 @@ firstchair bench run  --suite bench/ --seat codex --seat claude:claude-sonnet-5-
 Every seat runs every task `--repeat` times in a throwaway repository.
 With `--judge`, a read worker of a third provider compares each pair of
 edits in both orders, and a pick that flips with the order is a tie. A judge
-never judges a pair that includes its own provider. Bench runs use real
+never judges a pair that includes its own provider.
+
+A task can set `verify`, the visible test command a project would have.
+Every contestant then gets the `--verify` rounds described above, so a
+seat without a shell is measured with the same chance to fix a crash that
+Codex has. `--verify-rounds 0` measures without it.
+
+`bench plan` shows each seat's account as rotation sees it. `bench run`
+leaves out a seat whose account is resting after a refusal, used up, or past
+its switch point, unless `--allow-over-budget` keeps the last. A seat whose
+provider refuses a run for usage or sign-in gets no more tasks, and the
+refused run is not graded: a refusal says nothing about the work. The seat
+report counts these as `refused` and `skipped`, and `sent_back` counts the
+runs a failed verify sent back. Bench runs use real
 quota, so `bench run` starts nothing without `--yes`. Results go to the
 ledger with source `bench`, apart from everyday work.
 
@@ -523,7 +564,8 @@ A completed worker is counted against its account in the ledger. A failed
 worker's summary and board row carry a `failure` code: `rate_limited`,
 `authorization_failed`, `provider_exit` or `malformed_response`. The
 provider's own message is not kept. Codex and Claude Code out-of-usage and
-refused sign-ins are recognized from their output, and so is Grok Build's
+refused sign-ins are recognized from their output, and so are Antigravity's
+used-up quota and Grok Build's
 "Not signed in" error. Other failures report `provider_exit`. A
 `rate_limited` or `authorization_failed` worker puts its account in a rest,
 with or without `--rotate-accounts`, so the next rotated run passes it

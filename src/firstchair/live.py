@@ -140,7 +140,10 @@ def build_command(provider: str, workspace: Path | None, prompt_file: Path) -> t
             # Plugins bring their own MCP servers, which mcp_servers={} does not remove
             # (seen on 0.172.0 with a marketplace plugin), so plugins and apps are off too.
             "--config", "mcp_servers={}", "--config", "features.plugins=false",
-            "--config", "features.apps=false", "--json",
+            "--config", "features.apps=false",
+            # A shell snapshot runs the user's interactive startup files, which can
+            # export secrets this run's environment leaves out (seen on 0.172.0).
+            "--config", "features.shell_snapshot=false", "--json",
         )
         return (*argv, "-"), True
     if provider == "claude":
@@ -174,6 +177,8 @@ def build_command(provider: str, workspace: Path | None, prompt_file: Path) -> t
             "--output-format", "json", "--no-auto-update", "--no-color", "--disable-builtin-mcps",
             "--no-ask-user", "--disallow-temp-dir", "--add-dir", str(prompt_file.parent),
             "--usage-output-file", str(prompt_file.parent / "usage.json"),
+            # Streaming adds a delta event per token chunk; the parser reads none of them.
+            "--stream", "off",
             "--deny-tool", "shell", "--deny-tool", "write", "--deny-tool", "url", "--deny-tool", "memory",
         )
         return argv, False

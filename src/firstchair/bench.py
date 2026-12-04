@@ -1,7 +1,7 @@
 """Measure seats on fixed tasks with tests the worker never sees.
 
 A suite is a directory of tasks. Each task directory holds ``task.json``
-(``task``, ``check`` and optional ``kind`` and ``timeout``), a ``repo/``
+(``task``, ``check`` and optional ``kind``, ``timeout`` and ``verify``), a ``repo/``
 directory the worker starts from, and an optional ``hidden/`` directory that
 is copied over the worker's edits before ``check`` runs. Every contestant
 (``provider[:model[:effort]]``) runs every task ``repeat`` times in a
@@ -12,8 +12,17 @@ compares each pair of contestants' edits side by side, in both orders, and a
 pick that flips when the order flips counts as a tie. A judge never judges
 its own provider's work.
 
+A task's ``verify`` command is the visible test command a project would have.
+Firstchair runs it after the worker and sends a failing worker back with its
+output (see ``--verify`` on ``delegate run``), so a worker without a shell can
+still fix what it cannot run. ``--verify-rounds 0`` measures without it.
+
 Bench runs use real provider quota. ``bench plan`` shows how many workers a
-run starts. ``bench run`` starts nothing without ``--yes``. Results go to the
+run starts and whether each seat's account is ready. ``bench run`` starts
+nothing without ``--yes``, leaves out a seat whose account is resting, used
+up or past its switch point (``--allow-over-budget`` keeps the last), and
+stops giving a seat tasks once its provider refuses it for usage or sign-in.
+A refused run is not graded: it says nothing about the work. Results go to the
 project's outcome ledger with source ``bench``, apart from everyday work.
 """
 
@@ -29,11 +38,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import outcomes
+from . import outcomes, rotation
 from .delegation import (
+    MAX_VERIFY_ROUNDS,
     PROMPT_TEMPLATES,
     PROVIDERS,
     DelegateError,
@@ -48,7 +59,9 @@ from .delegation import (
 )
 from .strict_json import load_json
 
-TASK_FIELDS = {"task", "check", "kind", "timeout"}
+TASK_FIELDS = {"task", "check", "kind", "timeout", "verify"}
+# Account standings a bench leaves a seat out for. Over budget is allowed only on request.
+UNUSABLE = ("cooling_down", "exhausted")
 MAX_REPEAT = 10
 MAX_CONTESTANTS = 6
 DEFAULT_TIMEOUT = 1800.0
@@ -100,6 +113,7 @@ class Task:
     check: str
     kind: str | None
     timeout: float
+    verify: str | None = None
 
 
 def parse_contestant(text: str) -> Contestant:
@@ -123,7 +137,7 @@ def load_suite(directory: Path) -> list[Task]:
         except (OSError, UnicodeError, ValueError) as error:
             raise DelegateError(f"task {folder.name}: {error}") from None
         if not isinstance(payload, dict) or set(payload) - TASK_FIELDS or not {"task", "check"} <= set(payload):
-            raise DelegateError(f"task {folder.name} needs task and check, and may set kind and timeout")
+            raise DelegateError(f"task {folder.name} needs task and check, and may set kind, timeout and verify")
         task, check = payload["task"], payload["check"]
         if not isinstance(task, str) or not task.strip() or not isinstance(check, str) or not check.strip():
             raise DelegateError(f"task {folder.name} needs task and check text")
@@ -138,7 +152,11 @@ def load_suite(directory: Path) -> list[Task]:
             raise DelegateError(f"task {folder.name} timeout must be 1 to 7200 seconds")
         if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,23}", folder.name):
             raise DelegateError(f"task folder {folder.name} must be up to 24 of a-z, 0-9, '_' or '-'")
-        tasks.append(Task(folder.name, folder, task.strip(), check.strip(), kind, float(timeout)))
+        verify = payload.get("verify")
+        if verify is not None and (not isinstance(verify, str) or not verify.strip() or "\n" in verify):
+            raise DelegateError(f"task {folder.name} verify must be one line of text")
+        tasks.append(Task(folder.name, folder, task.strip(), check.strip(), kind, float(timeout),
+                          verify.strip() if verify else None))
     if not tasks:
         raise DelegateError(f"suite {directory} has no task directories with a task.json")
     return tasks
@@ -195,7 +213,8 @@ def _job_name(*parts: str) -> str:
 def _namespace(
     args: argparse.Namespace, repo: Path, ledger_repo: Path, provider: str, mode: str, name: str,
     task: str, timeout: float, *, model: str | None = None, effort: str | None = None,
-    kind: str | None = None, source: str = "bench",
+    kind: str | None = None, source: str = "bench", verify: str | None = None,
+    verify_rounds: int | None = None,
 ) -> argparse.Namespace:
     return argparse.Namespace(
         repo=str(repo), provider=provider, lead=args.lead, task=task, prompt_file=None, mode=mode,
@@ -204,6 +223,7 @@ def _namespace(
         keep_logs=False, allow_grok_write=args.allow_grok_write, session=session_id(args, create=True),
         rotate_accounts=args.rotate_accounts, kind=kind, source=source, ledger_repo=ledger_repo,
         prompt_template=args.prompt_template, paths=None, check=None, grade=False,
+        verify=verify if verify_rounds != 0 else None, verify_rounds=verify_rounds if verify else None,
     )
 
 
@@ -225,6 +245,7 @@ def contest(args: argparse.Namespace, ledger_repo: Path, task: Task, contestant:
         namespace = _namespace(
             args, repo, ledger_repo, contestant.provider, "write", name, task.task, task.timeout,
             model=contestant.model, effort=contestant.effort, kind=task.kind,
+            verify=task.verify, verify_rounds=getattr(args, "verify_rounds", None),
         )
         try:
             _, summary = launch_job(namespace)
@@ -236,7 +257,17 @@ def contest(args: argparse.Namespace, ledger_repo: Path, task: Task, contestant:
             "status": summary.get("status"), "run_id": summary.get("run_id"),
             "wall_seconds": summary.get("elapsed_seconds"), "edits": summary.get("edits"),
         }
+        if isinstance(summary.get("verify"), dict):
+            verified = summary["verify"]
+            result["verify"] = {"rounds": len(verified["rounds"]) - 1, "passed": verified["passed"]}
         worktree = summary.get("worktree")
+        if summary.get("failure") in outcomes.REFUSALS:
+            # Out of usage or signed out: nothing to grade, and the attempt is no evidence.
+            result.update(status="refused", failure=summary["failure"])
+            if isinstance(worktree, str) and Path(worktree).is_dir():
+                with contextlib.suppress(OSError, DelegateError):
+                    remove_worktree(repo, Path(worktree))
+            return result
         if isinstance(worktree, str) and Path(worktree).is_dir():
             try:
                 _, patch = job_patch(repo, name)
@@ -316,7 +347,8 @@ def judge_pair(
 def report(results: list[dict[str, object]], judgments: list[dict[str, object]]) -> list[dict[str, object]]:
     rows = []
     for seat in dict.fromkeys(str(result["seat"]) for result in results):
-        mine = [result for result in results if result["seat"] == seat]
+        everyone = [result for result in results if result["seat"] == seat]
+        mine = [result for result in everyone if result.get("status") not in ("refused", "skipped")]
         tested = [result for result in mine if result.get("tests") in outcomes.TEST_RESULTS]
         passed = sum(1 for result in tested if result["tests"] == "pass")
         interval = outcomes.wilson(passed, len(tested))
@@ -332,6 +364,10 @@ def report(results: list[dict[str, object]], judgments: list[dict[str, object]])
         ]
         rows.append({
             "seat": seat, "runs": len(mine), "tested": len(tested), "tests_passed": passed,
+            "refused": sum(1 for result in everyone if result.get("status") == "refused"),
+            "skipped": sum(1 for result in everyone if result.get("status") == "skipped"),
+            "sent_back": sum(1 for result in mine if isinstance(result.get("verify"), dict)
+                             and result["verify"]["rounds"] > 0),
             "pass_rate": round(passed / len(tested), 3) if tested else None,
             "interval": [round(interval[0], 3), round(interval[1], 3)] if interval else None,
             "median_wall_seconds": round(walls[len(walls) // 2], 1) if walls else None,
@@ -343,12 +379,43 @@ def report(results: list[dict[str, object]], judgments: list[dict[str, object]])
 
 
 def _inputs(args: argparse.Namespace) -> tuple[list[Task], list[Contestant]]:
+    rounds = getattr(args, "verify_rounds", None)
+    if rounds is not None and not 0 <= rounds <= MAX_VERIFY_ROUNDS:
+        raise DelegateError(f"--verify-rounds must be 0 through {MAX_VERIFY_ROUNDS}")
     return load_suite(Path(args.suite)), [parse_contestant(seat) for seat in args.seat]
+
+
+def readiness(contestants: list[Contestant], *, rotate: bool) -> dict[str, dict[str, object]]:
+    """Each seat's default account as rotation sees it, from the last usage reading.
+
+    With ``--rotate-accounts`` the run picks among the provider's sign-ins, so a
+    seat is not judged by its default account alone.
+    """
+    accounts = rotation.read_ledger(rotation.ledger_path())
+    found = {}
+    for contestant in contestants:
+        if rotate:
+            found[contestant.label] = {"status": "rotating"}
+            continue
+        state = rotation.standing(
+            rotation.account_key(contestant.provider, None), accounts, rotation.Policy(), time.time(),
+        )
+        found[contestant.label] = {
+            key: state[key] for key in ("status", "used_percent", "reading_age_seconds", "cooldown_seconds")
+        }
+    return found
+
+
+def _usable(state: dict[str, object], allow_over_budget: bool) -> bool:
+    status = state.get("status")
+    return status not in UNUSABLE and (allow_over_budget or status != "over_budget")
 
 
 def _plan(args: argparse.Namespace) -> int:
     tasks, contestants = _inputs(args)
-    print(json.dumps(plan(tasks, contestants, args.repeat, args.judge), indent=2))
+    planned = plan(tasks, contestants, args.repeat, args.judge)
+    planned["accounts"] = readiness(contestants, rotate=args.rotate_accounts)
+    print(json.dumps(planned, indent=2))
     return 0
 
 
@@ -360,10 +427,31 @@ def _run(args: argparse.Namespace) -> int:
         print(json.dumps({"error": "bench run uses real quota; pass --yes to start"}), file=sys.stderr)
         return 2
     ledger_repo = repo_root(Path(args.repo or Path.cwd()))
+    accounts = readiness(contestants, rotate=args.rotate_accounts)
+    planned["accounts"] = accounts
+    # Seat label -> why it gets no more tasks.
+    benched: dict[str, str] = {
+        contestant.label: str(accounts[contestant.label]["status"]) for contestant in contestants
+        if not _usable(accounts[contestant.label], args.allow_over_budget)
+    }
+    if len(benched) == len(contestants):
+        print(json.dumps({**planned, "status": "not_started"}, indent=2))
+        print(json.dumps({"error": "no seat's account is ready: " + ", ".join(
+            f"{seat} {why}" for seat, why in benched.items())}), file=sys.stderr)
+        return 2
     results, judgments = [], []
     for task in tasks:
         for attempt in range(1, args.repeat + 1):
-            attempts = [contest(args, ledger_repo, task, contestant, attempt) for contestant in contestants]
+            attempts = []
+            for contestant in contestants:
+                if contestant.label in benched:
+                    attempts.append({"task": task.name, "seat": contestant.label, "attempt": attempt,
+                                     "status": "skipped", "reason": benched[contestant.label]})
+                    continue
+                result = contest(args, ledger_repo, task, contestant, attempt)
+                if result.get("status") == "refused":
+                    benched[contestant.label] = str(result.get("failure"))
+                attempts.append(result)
             results.extend(attempts)
             if args.judge is None:
                 continue
@@ -405,6 +493,15 @@ def configure_parser(root: argparse.ArgumentParser) -> None:
         command.add_argument("--confine", action="store_true", help="Run workers in the bubblewrap sandbox")
         command.add_argument("--allow-grok-write", action="store_true", help="Accept Grok as a write contestant")
         command.add_argument("--rotate-accounts", action="store_true", help="Pick each run's account from real usage")
+        command.add_argument(
+            "--verify-rounds", type=int, metavar="N",
+            help=f"Times a task's failed verify sends the worker back, 0 through {MAX_VERIFY_ROUNDS} "
+                 "(default 2; 0 measures without it)",
+        )
+        command.add_argument(
+            "--allow-over-budget", action="store_true",
+            help="Also run seats whose account is past its switch point",
+        )
         command.add_argument("--yes", action="store_true", help="Start the runs, which use real quota")
         command.set_defaults(handler=handler)
 

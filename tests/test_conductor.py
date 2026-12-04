@@ -1071,6 +1071,29 @@ class ConductorTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("--with-changes", error)
 
+    def test_a_part_verify_reaches_its_worker(self):
+        path = self.temp / "verify.json"
+        path.write_text(json.dumps({
+            "defaults": {"verify": "test -f added.txt", "verify_rounds": 1},
+            "parts": [self._part("build", "codex", "write"), self._part("look", "codex", verify_rounds=0)],
+        }), encoding="utf-8")
+        code, output, error = self._main("plan", "--lead", "claude", "--score", str(path))
+        self.assertEqual(code, 0, error)
+        build, look = json.loads(output)["parts"]
+        self.assertEqual((build["verify"], build["verify_rounds"]), ("test -f added.txt", 1))
+        self.assertEqual(look["verify_rounds"], 0)
+        seen = []
+        real = conductor.launch_job
+
+        def launch(namespace, **keywords):
+            seen.append((namespace.verify, namespace.verify_rounds))
+            return real(namespace, **keywords)
+
+        with mock.patch.object(conductor, "launch_job", launch):
+            code, output, error = self._main("run", "--lead", "claude", "--name", "verified", "--score", str(path))
+        self.assertEqual(code, 0, error)
+        self.assertEqual(seen, [("test -f added.txt", 1), ("test -f added.txt", 0)])
+
     def test_score_refuses_options_it_cannot_honor(self):
         for defaults, part, expected in (
             ({"hide": ["relative/path"]}, {}, "absolute"),
@@ -1079,6 +1102,9 @@ class ConductorTests(unittest.TestCase):
             ({}, {"model": "invented-model"}, "named seat"),
             ({}, {"prepare": "one\ntwo"}, "--prepare"),
             ({}, {"base": ""}, "must be text"),
+            ({}, {"verify": "one\ntwo"}, "--verify"),
+            ({}, {"verify_rounds": 4}, "0 through 3"),
+            ({"verify_rounds": True}, {}, "0 through 3"),
         ):
             with self.subTest(expected=expected):
                 path = self.temp / "refused.json"
