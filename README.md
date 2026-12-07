@@ -304,13 +304,17 @@ the provider's profile folder.
 
 A Codex or Grok session already running on the default sign-in keeps its
 old account in memory and may write its tokens back when it refreshes,
-undoing the switch. So `auth use` refuses while such a session runs and
-lists its PIDs: quit them, or pass `--force` and restart them after.
-`auth current` shows the last switch, whether the default has since gone
-back to the previous account (`"reverted": true`), and how many sessions
-run on the default home. Running `auth use` again repairs a revert: the
-written-back account is saved into its own profile and the chosen one is
-put back.
+undoing the switch. `auth use` still switches, so a terminal you keep open
+doesn't stop you, but it lists those sessions' PIDs and records them.
+Restart them when convenient; `--strict` refuses instead. `auth current`
+shows the last switch and reports `"reverted": true` when the default has
+gone back to the previous account while one of those sessions still runs.
+Signing back in yourself after they exit is not a revert. Running
+`auth use` again repairs a revert: the written-back account is saved into
+its own profile and the chosen one is put back. `auth sync codex|grok`
+saves the default sign-in's current tokens into its profile, so a session
+that writes an old account back costs nothing; Lockstep runs it whenever
+the file changes.
 
 **claude-swap.** If you keep several Claude logins in
 [claude-swap](https://github.com/realiti4/claude-swap) 1.2.0 or newer, set

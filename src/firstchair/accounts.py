@@ -185,6 +185,10 @@ SESSION_NOTE = (
     "A Codex or Grok session already running on the default sign-in keeps its old account "
     "in memory and may write its tokens back when it refreshes. Start new sessions after a switch."
 )
+STALE_NOTE = (
+    "They keep the old account until you restart them. If one writes it back when it refreshes, "
+    "run auth use again (Lockstep does this for you); `auth sync` keeps every profile's tokens current."
+)
 
 
 @dataclass(frozen=True)
@@ -327,7 +331,7 @@ class SessionsRunning(ValueError):
         super().__init__(
             f"{len(pids)} {provider} session(s) are running on the default sign-in (PIDs "
             f"{', '.join(map(str, pids))}) and could write their old account back. Quit them, "
-            "or pass --force and restart them after the switch"
+            "or leave out --strict and restart them after the switch"
         )
 
 
@@ -457,6 +461,49 @@ def running_sessions(
     return None
 
 
+def process_started(
+    pid: int, *, proc_root: Path = Path("/proc"), platform: str = sys.platform,
+    run_ps: Callable[[int], str] | None = None,
+) -> str | None:
+    """When a process started, as an opaque string, so a reused PID isn't mistaken for it."""
+    try:
+        if proc_root.is_dir() and platform.startswith("linux"):
+            fields = (proc_root / str(pid) / "stat").read_text(errors="replace").rpartition(")")[2].split()
+            return fields[19] if len(fields) > 19 else None  # starttime, field 22
+        if platform == "darwin":
+            output = (run_ps or _ps_started)(pid).strip()
+            return output or None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def _ps_started(pid: int) -> str:
+    return subprocess.run(
+        ("ps", "-o", "lstart=", "-p", str(pid)),
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=10, check=False,
+    ).stdout
+
+
+def _stale_record(pids: list[int]) -> list[dict[str, object]]:
+    return [{"pid": pid, "started": process_started(pid)} for pid in pids]
+
+
+def stale_running(record: dict[str, object] | None, **options: object) -> int | None:
+    """How many sessions a switch left on the old account still run, or None when it wasn't known."""
+    stale = record.get("stale") if record else None
+    if not isinstance(stale, list):
+        return None
+    alive = 0
+    for entry in stale:
+        if not isinstance(entry, dict) or not isinstance(entry.get("pid"), int):
+            continue
+        started = process_started(entry["pid"], **options)  # type: ignore[arg-type]
+        if started is not None and started == entry.get("started"):
+            alive += 1
+    return alive
+
+
 def calling_sessions(provider: str, *, home: Path | None = None, proc_root: Path = Path("/proc")) -> list[int]:
     """A Codex or Grok session on the default home that this command runs under (Linux only).
 
@@ -494,6 +541,42 @@ def _profile_identities(provider: str) -> list[tuple[str, Path, Identity]]:
     return found
 
 
+def _save_back(matches: list[tuple[str, Path]], data: bytes, modified: int) -> list[str]:
+    """Copy the default sign-in into the profiles that hold its account; the names written."""
+    written = []
+    for name, path in matches:
+        copy = _read_auth(path, follow=False)
+        # Keep a profile's copy when it was refreshed after the default one,
+        # for example by a worker run on that profile.
+        if copy is not None and (copy[0] == data or copy[1] > modified):
+            continue
+        _write_private(path, data)
+        written.append(name)
+    return written
+
+
+def sync_signin(provider: str) -> dict[str, object]:
+    """Save the default sign-in's current tokens into its own profile.
+
+    A provider rotates refresh tokens, so the copy in the default home is
+    the only live one until it is saved. Run often, this means a session
+    that writes an old account back can't cost the account it replaced.
+    """
+    provider = _switchable(provider)
+    home = default_home(provider)
+    with _use_lock(provider):
+        current = _read_auth(home / AUTH_FILE, follow=True)
+        identity = identify(provider, current[0]) if current else None
+        if current is None or identity is None:
+            return {"provider": provider, "email": None, "profile": None, "saved": []}
+        matches = [(name, path) for name, path, known in _profile_identities(provider) if known.matches(identity)]
+        saved = _save_back(matches, *current)
+    return {
+        "provider": provider, "email": identity.email,
+        "profile": matches[0][0] if matches else None, "saved": saved,
+    }
+
+
 def current_signin(provider: str) -> dict[str, object]:
     provider = _switchable(provider)
     home = default_home(provider)
@@ -515,15 +598,21 @@ def current_signin(provider: str) -> dict[str, object]:
             return isinstance(email, str) and email.lower() in identity.emails
 
         reverted = holds(last.get("previous")) and not holds(last)
+    still = stale_running(last)
+    if reverted and still is not None:
+        # A switch that left no session on the old account can't be undone by
+        # one; going back to it is the user's own sign-in.
+        reverted = still > 0
     running = running_sessions(provider, home=home)
     return {
         "provider": provider, "email": identity.email if identity else None, "profile": profile,
-        "lastUse": last, "reverted": reverted, "running": None if running is None else len(running),
+        "lastUse": last, "reverted": reverted, "staleRunning": still,
+        "running": None if running is None else len(running),
     }
 
 
 def use_signin(
-    provider: str, target: str, save_current: str | None, *, force: bool = False,
+    provider: str, target: str, save_current: str | None, *, strict: bool = False,
 ) -> dict[str, object]:
     provider = _switchable(provider)
     if save_current is not None and not PROFILE_NAME.fullmatch(save_current):
@@ -531,7 +620,7 @@ def use_signin(
     home = default_home(provider)
     with _use_lock(provider) as folder:
         running = running_sessions(provider, home=home)
-        if running and not force:
+        if running and strict:
             raise SessionsRunning(provider, running)
         callers = calling_sessions(provider, home=home)
         target_path = profile_home(provider, target) / AUTH_FILE
@@ -559,13 +648,7 @@ def use_signin(
             if matches:
                 previous["profile"] = matches[0][0]
                 already = matches[0][0] == target
-                for name, path in matches:
-                    copy = _read_auth(path, follow=False)
-                    # Keep a profile's copy when it was refreshed after the
-                    # default one, for example by a worker run on that profile.
-                    if copy is not None and (copy[0] == data or copy[1] > modified):
-                        continue
-                    _write_private(path, data)
+                for name in _save_back(matches, data, modified):
                     saved_back = True
                     if name == target:
                         chosen = (data, modified)
@@ -587,7 +670,15 @@ def use_signin(
         if install:
             home.mkdir(mode=0o700, parents=True, exist_ok=True)
             _write_private(default_path, chosen[0])
-        record = {"at": int(time.time()), "profile": target, "email": target_identity.email, "previous": previous}
+        # The sessions left on the old account, so a later revert can be told
+        # apart from the user signing back in. None when they couldn't be found.
+        stale: list[dict[str, object]] | None = None
+        if running is not None:
+            stale = _stale_record(sorted({*running, *callers})) if install else []
+        record = {
+            "at": int(time.time()), "profile": target, "email": target_identity.email,
+            "previous": previous, "stale": stale,
+        }
         _write_private(folder / ".last-use.json", json.dumps(record).encode())
     return {
         "provider": provider, "profile": target, "email": target_identity.email,
@@ -626,10 +717,11 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
         description=(
             "Copy a named sign-in into the provider's default home ($CODEX_HOME or ~/.codex, "
             "$GROK_HOME or ~/.grok). The sign-in it replaces is saved back into its own profile "
-            "first, so a refreshed token is kept. It refuses while a Codex or Grok session runs on the "
-            "default home, since that session keeps its old account in memory and may write its "
-            "tokens back when it refreshes, undoing the switch. Quit those sessions first. "
-            "`auth current` reports such a revert, and running auth use again repairs it."
+            "first, so a refreshed token is kept. A Codex or Grok session already running on the "
+            "default home keeps its old account in memory until restarted, and may write its tokens "
+            "back when it refreshes, undoing the switch. auth use names those sessions and records "
+            "them; `auth current` reports a revert while one of them still runs, and running auth "
+            "use again repairs it. --strict refuses instead."
         ),
     )
     use.add_argument("provider", choices=LOGIN)
@@ -639,9 +731,13 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
         help="Keep a default sign-in that no profile holds as a new profile NAME",
     )
     use.add_argument(
-        "--force", action="store_true",
-        help="Switch even while sessions run on the default sign-in; restart them after",
+        "--strict", action="store_true",
+        help="Refuse while a Codex or Grok session runs on the default sign-in",
     )
+    sync = commands.add_parser(
+        "sync", help="Save the default Codex or Grok sign-in's current tokens into its profile",
+    )
+    sync.add_argument("provider", choices=LOGIN)
 
 
 def execute(args: argparse.Namespace) -> int:
@@ -652,9 +748,12 @@ def execute(args: argparse.Namespace) -> int:
         if args.auth_command == "current":
             print(json.dumps(current_signin(args.provider), indent=2))
             return 0
+        if args.auth_command == "sync":
+            print(json.dumps(sync_signin(args.provider), indent=2))
+            return 0
         if args.auth_command == "use":
             try:
-                switched = use_signin(args.provider, args.profile, args.save_current, force=args.force)
+                switched = use_signin(args.provider, args.profile, args.save_current, strict=args.strict)
             except SessionsRunning as error:
                 print(json.dumps({"error": str(error), "running": len(error.pids), "pids": error.pids}),
                       file=sys.stderr)
@@ -663,8 +762,11 @@ def execute(args: argparse.Namespace) -> int:
             if switched["callerPids"] and not switched["already"]:
                 print(f"The {args.provider} session that ran this command still holds the old account. "
                       "Restart it, or it may write that account back.", file=sys.stderr)
-            if switched["runningPids"]:
-                print("Restart the sessions still running on the old sign-in.", file=sys.stderr)
+            left = switched["runningPids"]
+            if isinstance(left, list) and left and not switched["already"]:
+                pids = ", ".join(map(str, left))
+                print(f"{len(left)} {args.provider} session(s) still run on the old "
+                      f"sign-in (PIDs {pids}). {STALE_NOTE}", file=sys.stderr)
             elif switched["runningPids"] is None:
                 print(SESSION_NOTE, file=sys.stderr)
             return 0
