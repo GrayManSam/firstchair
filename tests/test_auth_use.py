@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from firstchair.accounts import calling_sessions, profile_home, running_sessions
+from firstchair.accounts import calling_sessions, process_started, profile_home, running_sessions
 from firstchair.cli import main
 
 SECRET = "SENTINEL-TOKEN-"
@@ -72,6 +72,11 @@ class AuthUseTests(unittest.TestCase):
         caller = patch("firstchair.accounts.calling_sessions", side_effect=lambda *a, **k: self.callers)
         caller.start()
         self.addCleanup(caller.stop)
+        # Start times of the fake sessions; a PID missing here has exited.
+        self.started: dict[int, str] = {}
+        clock = patch("firstchair.accounts.process_started", side_effect=lambda pid, **k: self.started.get(pid))
+        clock.start()
+        self.addCleanup(clock.stop)
 
     def profile(self, provider: str, name: str, data: bytes | None = None, *, age: float = 0) -> Path:
         path = profile_home(provider, name, create=True) / "auth.json"
@@ -131,10 +136,10 @@ class AuthUseTests(unittest.TestCase):
         self.assertEqual(code, 0)
         last = payload.pop("lastUse")
         self.assertEqual(payload, {"provider": "codex", "email": "home@example.com", "profile": "home",
-                                   "reverted": False, "running": 0})
+                                   "reverted": False, "staleRunning": 0, "running": 0})
         self.assertIsInstance(last.pop("at"), int)
         self.assertEqual(last, {"profile": "home", "email": "home@example.com",
-                                "previous": {"profile": "work", "email": "work@example.com"}})
+                                "previous": {"profile": "work", "email": "work@example.com"}, "stale": []})
         self.assertPrivate(self.root / "codex/.last-use.json")
         # The lock and backup do not show up as profiles.
         code, payload, _ = self.run_cli("list")
@@ -175,7 +180,7 @@ class AuthUseTests(unittest.TestCase):
 
         code, payload, _ = self.run_cli("current", "codex")
         self.assertEqual(payload, {"provider": "codex", "email": "stranger@example.com", "profile": None,
-                                   "lastUse": None, "reverted": False, "running": 0})
+                                   "lastUse": None, "reverted": False, "staleRunning": None, "running": 0})
 
         code, _, err = self.run_cli("use", "codex", "work", "--save-current", "work")
         self.assertEqual(code, 2)
@@ -200,7 +205,7 @@ class AuthUseTests(unittest.TestCase):
         self.assertIn("cannot read", err)
         code, payload, _ = self.run_cli("current", "codex")
         self.assertEqual(payload, {"provider": "codex", "email": None, "profile": None,
-                                   "lastUse": None, "reverted": False, "running": 0})
+                                   "lastUse": None, "reverted": False, "staleRunning": None, "running": 0})
         code, payload, _ = self.run_cli("use", "codex", "work", "--save-current", "junk")
         self.assertEqual(code, 0)
         self.assertEqual(payload["previous"], {"profile": "junk", "email": None})
@@ -253,26 +258,43 @@ class AuthUseTests(unittest.TestCase):
                 self.assertEqual(code, 2)
                 self.assertIn(hint, err)
 
-    def test_running_sessions_block_the_switch_unless_forced(self):
+    def test_running_sessions_are_named_and_recorded_but_do_not_block(self):
+        self.profile("codex", "work", codex_auth("acct-w", "work@example.com", "w"))
+        self.profile("codex", "home", codex_auth("acct-h", "home@example.com", "h"))
+        self.default("codex", codex_auth("acct-h", "home@example.com", "h"))
+        self.sessions, self.started = [4343, 4242], {4242: "100", 4343: "200"}
+        code, payload, err = self.run_cli("use", "codex", "work")
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["runningPids"], [4343, 4242])
+        self.assertIn("2 codex session(s) still run on the old sign-in (PIDs 4343, 4242)", err)
+        self.assertIn(b"acct-w", (self.codex_home / "auth.json").read_bytes())
+        record = json.loads((self.root / "codex/.last-use.json").read_text())
+        self.assertEqual(record["stale"], [{"pid": 4242, "started": "100"}, {"pid": 4343, "started": "200"}])
+        code, payload, _ = self.run_cli("current", "codex")
+        self.assertEqual((payload["staleRunning"], payload["running"]), (2, 2))
+
+    def test_strict_refuses_while_sessions_run(self):
         self.profile("codex", "work", codex_auth("acct-w", "work@example.com", "w"))
         self.sessions = [4242, 4343]
-        code, _, err = self.run_cli("use", "codex", "work")
+        code, _, err = self.run_cli("use", "codex", "work", "--strict")
         self.assertEqual(code, 2)
         error = json.loads(err)
         self.assertEqual((error["running"], error["pids"]), (2, [4242, 4343]))
-        self.assertIn("--force", error["error"])
+        self.assertIn("--strict", error["error"])
         self.assertFalse((self.codex_home / "auth.json").exists())
         self.assertFalse((self.root / "codex/.last-use.json").exists())
-        code, payload, err = self.run_cli("use", "codex", "work", "--force")
-        self.assertEqual(code, 0)
-        self.assertEqual(payload["runningPids"], [4242, 4343])
-        self.assertIn("Restart", err)
-        self.sessions = None  # Unknown: the switch goes ahead with the general warning.
+        self.sessions = []
+        self.assertEqual(self.run_cli("use", "codex", "work", "--strict")[0], 0)
+
+    def test_unknown_sessions_switch_with_the_general_warning(self):
+        self.profile("codex", "work", codex_auth("acct-w", "work@example.com", "w"))
+        self.sessions = None
         code, payload, err = self.run_cli("current", "codex")
         self.assertIsNone(payload["running"])
         code, payload, err = self.run_cli("use", "codex", "work")
         self.assertEqual((code, payload["runningPids"]), (0, None))
         self.assertIn("Start new sessions", err)
+        self.assertIsNone(json.loads((self.root / "codex/.last-use.json").read_text())["stale"])
 
     def test_the_session_that_asked_for_the_switch_is_told_to_restart(self):
         self.profile("codex", "work", codex_auth("acct-w", "work@example.com", "w"))
@@ -289,14 +311,15 @@ class AuthUseTests(unittest.TestCase):
         work = self.profile("codex", "work", codex_auth("acct-w", "work@example.com", "w1"), age=600)
         home = self.profile("codex", "home", codex_auth("acct-h", "home@example.com", "h"), age=600)
         default = self.default("codex", codex_auth("acct-w", "work@example.com", "w2"), age=300)
+        self.sessions, self.started = [4242], {4242: "100"}  # A Codex terminal on "work" stays open.
         self.assertEqual(self.run_cli("use", "codex", "home")[0], 0)
         self.assertIn(b"w2", work.read_bytes())
 
-        # A Codex session still on "work" refreshes and writes its account back.
+        # That terminal refreshes and writes its account back.
         reverted = codex_auth("acct-w", "work@example.com", "w3")
         default.write_bytes(reverted)
         code, payload, _ = self.run_cli("current", "codex")
-        self.assertEqual((payload["profile"], payload["reverted"]), ("work", True))
+        self.assertEqual((payload["profile"], payload["reverted"], payload["staleRunning"]), ("work", True, 1))
         self.assertEqual(payload["lastUse"]["profile"], "home")
 
         # Running auth use again keeps w3 in "work" and puts "home" back.
@@ -308,6 +331,47 @@ class AuthUseTests(unittest.TestCase):
         self.assertEqual(default.read_bytes(), home.read_bytes())
         code, payload, _ = self.run_cli("current", "codex")
         self.assertEqual((payload["profile"], payload["reverted"]), ("home", False))
+
+    def test_signing_back_in_is_not_a_revert_once_the_old_sessions_are_gone(self):
+        self.profile("codex", "work", codex_auth("acct-w", "work@example.com", "w1"))
+        self.profile("codex", "home", codex_auth("acct-h", "home@example.com", "h"))
+        default = self.default("codex", codex_auth("acct-w", "work@example.com", "w1"))
+        self.sessions, self.started = [4242], {4242: "100"}
+        self.run_cli("use", "codex", "home")
+        default.write_bytes(codex_auth("acct-w", "work@example.com", "w2"))
+        self.started = {4242: "999"}  # PID 4242 now belongs to some later process.
+        payload = self.run_cli("current", "codex")[1]
+        self.assertEqual((payload["reverted"], payload["staleRunning"]), (False, 0))
+        # No session was left on the old account at all: also the user's own sign-in.
+        self.sessions = []
+        self.run_cli("use", "codex", "home")
+        default.write_bytes(codex_auth("acct-w", "work@example.com", "w3"))
+        payload = self.run_cli("current", "codex")[1]
+        self.assertEqual((payload["reverted"], payload["staleRunning"]), (False, 0))
+
+    def test_sync_saves_rotated_tokens_into_the_matching_profile(self):
+        work = self.profile("codex", "work", codex_auth("acct-w", "work@example.com", "w1"), age=600)
+        home = self.profile("codex", "home", codex_auth("acct-h", "home@example.com", "h1"), age=600)
+        default = self.default("codex", codex_auth("acct-h", "home@example.com", "h2"))
+        code, payload, _ = self.run_cli("sync", "codex")
+        self.assertEqual(code, 0)
+        self.assertEqual(payload, {"provider": "codex", "email": "home@example.com", "profile": "home",
+                                   "saved": ["home"]})
+        self.assertEqual(home.read_bytes(), default.read_bytes())
+        self.assertPrivate(home)
+        self.assertIn(b"w1", work.read_bytes())
+        self.assertEqual(self.run_cli("sync", "codex")[1]["saved"], [])  # Already the same.
+        # A profile refreshed after the default one keeps its copy.
+        home.write_bytes(codex_auth("acct-h", "home@example.com", "h3"))
+        os.utime(default, (time.time() - 60, time.time() - 60))
+        self.assertEqual(self.run_cli("sync", "codex")[1]["saved"], [])
+        self.assertIn(b"h3", home.read_bytes())
+
+    def test_sync_without_a_default_or_a_matching_profile_writes_nothing(self):
+        self.assertEqual(self.run_cli("sync", "grok")[1]["saved"], [])
+        self.default("grok", grok_auth(("u-1", "solo@example.com")))
+        payload = self.run_cli("sync", "grok")[1]
+        self.assertEqual((payload["email"], payload["profile"], payload["saved"]), ("solo@example.com", None, []))
 
     def test_default_home_inside_profiles_is_refused(self):
         work = self.profile("codex", "work", codex_auth("acct-w", "work@example.com", "w"))
@@ -376,6 +440,18 @@ class SessionScanTests(unittest.TestCase):
         # The calling session doesn't block, but it is reported: it keeps its old account too.
         with patch.object(sys, "platform", "linux"):
             self.assertEqual(calling_sessions("codex", home=self.home, proc_root=self.proc), [parent])
+
+    def test_start_time_tells_a_reused_pid_apart(self):
+        self.process(4242, ["codex"], {})
+        fields = ["S", *map(str, range(4, 22)), "8675309", "0"]  # starttime is field 22
+        (self.proc / "4242/stat").write_text(f"4242 (co de) {' '.join(fields)}\n")
+        self.assertEqual(process_started(4242, proc_root=self.proc, platform="linux"), "8675309")
+        self.assertIsNone(process_started(4343, proc_root=self.proc, platform="linux"))
+        mac = process_started(4242, proc_root=self.proc, platform="darwin",
+                              run_ps=lambda pid: "Mon Dec  7 09:00:00 2026\n")
+        self.assertEqual(mac, "Mon Dec  7 09:00:00 2026")
+        self.assertIsNone(process_started(4242, platform="darwin", run_ps=lambda pid: ""))
+        self.assertIsNone(process_started(4242, proc_root=self.proc, platform="win32"))
 
     def test_macos_reads_ps_and_unknown_platforms_report_none(self):
         output = (

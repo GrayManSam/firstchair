@@ -576,14 +576,28 @@ Linux it reads `/proc` for your own `codex` (native, Node or `app-server`)
 or `grok` processes whose `CODEX_HOME` or `GROK_HOME` is unset or names the
 default home, skipping itself and its parents. On macOS it reads
 `ps -E -ww` as a best effort. Elsewhere the count is unknown and the switch
-goes ahead with a warning. If any are found it refuses with exit 2 and
-`{"error", "running", "pids"}`; `--force` switches anyway, and those
-sessions should be restarted. Each switch is recorded, without tokens or
-ids, in `.last-use.json` (`at`, `profile`, `email`, `previous`). `auth
-current` adds `lastUse`, `reverted` (the default now holds the previous
-account, not the chosen one) and `running` (sessions on the default home,
-or null when unknown). Running `auth use` again repairs a revert: the
-written-back sign-in is the fresher copy and is saved into its profile.
+goes ahead with a warning. Found sessions don't stop the switch: their PIDs
+are printed (`runningPids`, plus `callerPids` for a session that ran the
+command) and should be restarted. `--strict` refuses instead, with exit 2
+and `{"error", "running", "pids"}`. Each switch is recorded, without tokens
+or ids, in `.last-use.json` (`at`, `profile`, `email`, `previous`, and
+`stale`: each session left on the old account as `{pid, started}`, its
+start time from `/proc/PID/stat` or `ps -o lstart`, or null when sessions
+couldn't be listed). `auth current` adds `lastUse`, `staleRunning` (how many
+of those sessions still run, with the same start time so a reused PID
+doesn't count), `reverted` and `running` (sessions on the default home, or
+null when unknown). `reverted` means the default holds the previous
+account, not the chosen one, and a recorded stale session still runs; with
+none recorded it can't be one, and with `stale` null it is the account
+alone. Running `auth use` again repairs a revert: the written-back sign-in
+is the fresher copy and is saved into its profile.
+
+`auth sync codex|grok` saves the default sign-in into each profile that
+holds its account, when the default is newer and differs, under the same
+lock. Providers rotate refresh tokens, so until it is saved the default
+copy is the only live one; syncing often means a session writing an old
+account back can't cost the account it replaced. It prints `{provider,
+email, profile, saved}`.
 
 `auth check` without an alias examines the current native login. Grok's
 check sends a small fixed prompt because its CLI has no status subcommand.
