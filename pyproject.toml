@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "firstchair"
-version = "0.1.0a4"
+version = "0.1.0a5"
 description = "Local-first CLI that makes Codex, Claude Code and Grok review each other's work"
 readme = "README.md"
 requires-python = ">=3.12"

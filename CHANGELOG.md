@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0a5
+
 - `auth use` no longer loses a refresh token that Codex or Grok rotates
   during the switch: the default sign-in is moved aside first, the new one
   is installed only where no file exists, and anything written meanwhile is
@@ -30,6 +32,9 @@
   are read in UTC (macOS).
 
 ## 0.1.0a4
+
+Not published to PyPI: a review found `auth use` could lose a rotated
+refresh token. Use 0.1.0a5.
 
 - `auth use codex|grok PROFILE` makes a named sign-in the default one
   that plain `codex` and `grok` use, as `cswap switch` does for Claude.
