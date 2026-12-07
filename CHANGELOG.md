@@ -18,7 +18,10 @@
   workspaces is two logins; ids are compared claim by claim, so copies
   whose tokens carry different claims still match by email. Grok files
   naming several accounts match only the same set. Switch records from
-  0.1.0a4 are still read.
+  0.1.0a4 are still read on Linux; on macOS they count no sessions until
+  the next switch (start times are now read in UTC).
+- The switch lock lives in `$XDG_STATE_HOME`; every program that switches
+  one default home must share it (Lockstep's bridge does).
 - `auth current` judges a revert by the recorded profile, so the same email
   in another workspace counts; the email is used only if the profile is gone.
 - A symbolic-link default `auth.json` is refused, stray files in the

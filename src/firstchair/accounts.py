@@ -212,14 +212,14 @@ class Identity:
     def matches(self, other: "Identity") -> bool:
         if self.workspace and other.workspace and self.workspace != other.workspace:
             return False  # One email in two workspaces is two logins.
-        # ids are "claim:value". Each claim both sides carry must name the same
-        # set: a Grok file naming two accounts is neither of them alone.
-        shared = {i.partition(":")[0] for i in self.ids} & {i.partition(":")[0] for i in other.ids}
-        if shared:
-            return all(
-                {i for i in self.ids if i.startswith(claim + ":")} == {i for i in other.ids if i.startswith(claim + ":")}
-                for claim in shared
-            )
+        # ids are "claim:value". The strongest claim both sides carry decides
+        # (sub names the sign-in method, so one user can have several), and it
+        # must name the same set: a Grok file naming two accounts is neither alone.
+        for claim in ("chatgpt_user_id", "user_id", "sub"):
+            mine = {i for i in self.ids if i.startswith(claim + ":")}
+            theirs = {i for i in other.ids if i.startswith(claim + ":")}
+            if mine and theirs:
+                return mine == theirs
         if self.emails and other.emails:
             return self.emails == other.emails
         return False  # Nothing that names a person on one side: never guess.

@@ -566,6 +566,16 @@ class AuthUseTests(unittest.TestCase):
         self.assertTrue(sub_only.matches(both_identity), "no shared claim: email and workspace decide")
         other = identify("codex", codex_auth("ws", "me@example.com", "c", user="user-2"))
         self.assertFalse(both_identity.matches(other), "the same claim naming another user")
+        # One user signed in with Google on one copy and a password on the other.
+        google, password = (json.loads(codex_auth("ws", "me@example.com", n, user="user-1")) for n in "gp")
+        for data, sub in ((google, "google-oauth2|1"), (password, "auth0|1")):
+            head, body, sig = data["tokens"]["id_token"].split(".")
+            claims = json.loads(base64.urlsafe_b64decode(body + "=="))
+            claims["sub"] = sub
+            data["tokens"]["id_token"] = ".".join(
+                (head, base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=").decode(), sig))
+        self.assertTrue(identify("codex", json.dumps(google).encode()).matches(
+            identify("codex", json.dumps(password).encode())))
 
     def test_default_home_inside_profiles_is_refused(self):
         work = self.profile("codex", "work", codex_auth("acct-w", "work@example.com", "w"))
