@@ -287,6 +287,31 @@ it runs out of usage or its sign-in is refused. Signing it in again with
 `firstchair auth login` ends that rest. The console shows the
 same thing as bars, with the switch point marked.
 
+**Default sign-in.** Plain `codex` and `grok` use their default home
+(`$CODEX_HOME` or `~/.codex`, `$GROK_HOME` or `~/.grok`). To make a named
+sign-in the default one, as `cswap switch` does for Claude:
+
+```sh
+firstchair auth current codex
+firstchair auth use codex personal
+```
+
+`auth use` first saves the sign-in it replaces back into its own profile,
+since the provider may have refreshed its token. A default sign-in that no
+profile holds is refused; pass `--save-current NAME` to keep it as a new
+profile. The replaced file is also kept once, as `.last-default.json` in
+the provider's profile folder.
+
+A Codex or Grok session already running on the default sign-in keeps its
+old account in memory and may write its tokens back when it refreshes,
+undoing the switch. So `auth use` refuses while such a session runs and
+lists its PIDs: quit them, or pass `--force` and restart them after.
+`auth current` shows the last switch, whether the default has since gone
+back to the previous account (`"reverted": true`), and how many sessions
+run on the default home. Running `auth use` again repairs a revert: the
+written-back account is saved into its own profile and the chosen one is
+put back.
+
 **claude-swap.** If you keep several Claude logins in
 [claude-swap](https://github.com/realiti4/claude-swap) 1.2.0 or newer, set
 `FIRSTCHAIR_CSWAP=1`. Each slot becomes a Claude profile named `cswap-N`,
@@ -340,7 +365,7 @@ Report security problems through the [security policy](SECURITY.md).
 | `firstchair conduct plan\|run\|status\|cancel\|resume` | A score of several workers, or a preset such as `build-review-fix` |
 | `firstchair stats` | How each provider, model and effort did, by kind of work |
 | `firstchair bench plan\|run` | Measure seats on fixed tasks with hidden tests (uses real quota) |
-| `firstchair auth login\|check\|list\|usage\|clear-cooldown` | Named sign-ins and their usage |
+| `firstchair auth login\|check\|list\|use\|current\|usage\|clear-cooldown` | Named sign-ins, the default sign-in, and their usage |
 
 Every command takes `--help`. Commands print JSON, so scripts and agent
 sessions can read them.

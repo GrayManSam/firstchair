@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- `auth use codex|grok PROFILE` makes a named sign-in the default one
+  that plain `codex` and `grok` use, as `cswap switch` does for Claude.
+  The sign-in it replaces is saved back into its own profile first, since
+  the provider may have rotated its refresh token, unless that profile's
+  copy is newer. A default sign-in that no profile holds is refused;
+  `--save-current NAME` keeps it as a new profile. `auth current
+  codex|grok` names the default sign-in's email and profile. Neither runs
+  the provider or prints a token. A Codex or Grok session already running
+  on the default sign-in can write its old account back when it refreshes,
+  so `auth use` refuses while one runs (found through `/proc` on Linux and
+  `ps` on macOS) and names the PIDs; `--force` switches anyway. `auth
+  current` shows the last switch, whether it was reverted, and how many
+  sessions run on the default. Running `auth use` again repairs a revert.
 - `delegate finish NAME --discard` throws a job away unjudged: worktree and
   branch removed, no verdict recorded. Finishing a trial run with
   `--delete-branch --force` recorded its work as rejected, which steers

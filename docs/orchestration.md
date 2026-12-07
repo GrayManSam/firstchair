@@ -538,6 +538,8 @@ firstchair auth login grok work
 firstchair auth list
 firstchair auth check codex work
 firstchair auth check claude work --probe
+firstchair auth use codex personal
+firstchair auth current codex
 firstchair delegate run codex --profile work "Review the parser tests"
 ```
 
@@ -554,6 +556,34 @@ claude.ai, whose per-directory behavior is documented by Anthropic. Keyless
 Claude Console profiles use a separate native authentication system. Codex
 and Grok named profiles can be selected for delegation. Claude profiles
 currently support native login, status, and a fixed-prompt inference probe.
+
+`auth use codex|grok PROFILE` makes a named sign-in the default one, in
+`$CODEX_HOME` or `~/.codex` and `$GROK_HOME` or `~/.grok`, without running
+the provider CLI. It holds a lock, writes the sign-in it replaces back into
+the profile that holds it (that copy may carry a rotated refresh token),
+keeps one backup of the replaced file as `.last-default.json`, and installs
+the new one atomically with mode 0600. A profile copy refreshed after the
+default one, for example by a worker, is not overwritten. A default sign-in
+that no profile holds is refused unless `--save-current NAME` saves it as a
+new profile. `auth current codex|grok` prints the default sign-in's email
+and matching profile. Neither prints tokens. Claude's default sign-in is
+switched with cswap.
+
+A Codex or Grok session already running on the default sign-in keeps its
+old account in memory and may write its tokens back when it refreshes,
+undoing the switch. Before it swaps, `auth use` looks for such sessions: on
+Linux it reads `/proc` for your own `codex` (native, Node or `app-server`)
+or `grok` processes whose `CODEX_HOME` or `GROK_HOME` is unset or names the
+default home, skipping itself and its parents. On macOS it reads
+`ps -E -ww` as a best effort. Elsewhere the count is unknown and the switch
+goes ahead with a warning. If any are found it refuses with exit 2 and
+`{"error", "running", "pids"}`; `--force` switches anyway, and those
+sessions should be restarted. Each switch is recorded, without tokens or
+ids, in `.last-use.json` (`at`, `profile`, `email`, `previous`). `auth
+current` adds `lastUse`, `reverted` (the default now holds the previous
+account, not the chosen one) and `running` (sessions on the default home,
+or null when unknown). Running `auth use` again repairs a revert: the
+written-back sign-in is the fresher copy and is saved into its profile.
 
 `auth check` without an alias examines the current native login. Grok's
 check sends a small fixed prompt because its CLI has no status subcommand.
