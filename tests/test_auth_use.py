@@ -23,17 +23,23 @@ def _jwt(claims: dict[str, object]) -> str:
     return f"{part({'alg': 'none'})}.{part(claims)}.{SECRET}signature"
 
 
-def codex_auth(account: str, email: str, refresh: str, *, nested: bool = False) -> bytes:
-    claims: dict[str, object] = (
-        {"https://api.openai.com/profile": {"email": email}} if nested else {"email": email}
-    )
+def codex_auth(
+    account: str, email: str | None, refresh: str, *, nested: bool = False, user: str | None = None,
+    refreshed: str = "2026-12-01T00:00:00Z",
+) -> bytes:
+    """A Codex auth.json. account is the workspace (tokens.account_id); user the ChatGPT user id."""
+    claims: dict[str, object] = {}
+    if email:
+        claims = {"https://api.openai.com/profile": {"email": email}} if nested else {"email": email}
+    if user:
+        claims["https://api.openai.com/auth"] = {"chatgpt_user_id": user, "chatgpt_account_id": account}
     return json.dumps({
         "OPENAI_API_KEY": None,
         "tokens": {
             "id_token": _jwt(claims), "access_token": SECRET + "access-" + account,
             "refresh_token": SECRET + refresh, "account_id": account,
         },
-        "last_refresh": "2026-12-01T00:00:00Z",
+        "last_refresh": refreshed,
     }).encode()
 
 
@@ -373,6 +379,204 @@ class AuthUseTests(unittest.TestCase):
         payload = self.run_cli("sync", "grok")[1]
         self.assertEqual((payload["email"], payload["profile"], payload["saved"]), ("solo@example.com", None, []))
 
+    def test_a_token_written_during_the_switch_is_saved_not_overwritten(self):
+        from firstchair import accounts
+
+        work = self.profile("codex", "work", codex_auth("acct-w", "work@example.com", "w1"), age=600)
+        home = self.profile("codex", "home", codex_auth("acct-h", "home@example.com", "h"), age=600)
+        default = self.default("codex", codex_auth("acct-w", "work@example.com", "w2"), age=300)
+        rotated = codex_auth("acct-w", "work@example.com", "w3", refreshed="2026-12-02T00:00:00Z")
+        original = accounts._save_back
+
+        refreshed: list[bool] = []
+
+        def codex_refreshes_meanwhile(*args, **kwargs):
+            written = original(*args, **kwargs)
+            if not refreshed and not default.exists():  # Taken aside; Codex writes a new one, once.
+                refreshed.append(True)
+                default.write_bytes(rotated)
+            return written
+
+        with patch.object(accounts, "_save_back", side_effect=codex_refreshes_meanwhile):
+            code, _, _ = self.run_cli("use", "codex", "home")
+        self.assertEqual(code, 0)
+        self.assertEqual(default.read_bytes(), home.read_bytes())
+        self.assertEqual(work.read_bytes(), rotated, "the token rotated mid-switch is in its profile")
+        self.assertFalse((self.codex_home / ".firstchair-outgoing.json").exists())
+
+    def test_freshness_comes_from_the_tokens_not_the_file_date(self):
+        # The profile was copied back from a backup today, but its tokens are older.
+        work = self.profile("codex", "work", codex_auth("acct-w", "work@example.com", "w-old",
+                                                       refreshed="2026-11-01T00:00:00Z"))
+        self.profile("codex", "home", codex_auth("acct-h", "home@example.com", "h"))
+        default = codex_auth("acct-w", "work@example.com", "w-live", refreshed="2026-12-05T00:00:00Z")
+        self.default("codex", default, age=3600)
+        self.assertEqual(self.run_cli("use", "codex", "home")[0], 0)
+        self.assertEqual(work.read_bytes(), default)
+        kept = list(work.parent.glob(".replaced-*.json"))
+        self.assertEqual([path.read_bytes() for path in kept], [codex_auth(
+            "acct-w", "work@example.com", "w-old", refreshed="2026-11-01T00:00:00Z")])
+        self.assertPrivate(kept[0])
+
+    def test_a_fresher_profile_is_kept_and_the_default_backed_up(self):
+        fresher = codex_auth("acct-w", "work@example.com", "w-worker", refreshed="2026-12-06T00:00:00Z")
+        work = self.profile("codex", "work", fresher, age=3600)
+        self.profile("codex", "home", codex_auth("acct-h", "home@example.com", "h"))
+        older = codex_auth("acct-w", "work@example.com", "w-default", refreshed="2026-12-04T00:00:00Z")
+        self.default("codex", older)
+        for _ in range(3):  # The same copy is kept once.
+            self.default("codex", older)
+            self.run_cli("use", "codex", "home")
+        self.assertEqual(work.read_bytes(), fresher)
+        self.assertEqual([p.read_bytes() for p in work.parent.glob(".replaced-*.json")], [older])
+        for n in range(7):  # Distinct copies: the newest five stay.
+            self.default("codex", codex_auth("acct-w", "work@example.com", f"w-{n}",
+                                             refreshed="2026-12-04T00:00:00Z"))
+            self.run_cli("use", "codex", "home")
+        kept = sorted(work.parent.glob(".replaced-*.json"))
+        self.assertEqual(len(kept), 5)
+        self.assertIn(b"w-6", kept[-1].read_bytes())
+
+    def test_a_shared_workspace_alone_never_matches(self):
+        # Bob's id token names no one; Alice is in the same ChatGPT workspace.
+        bob = self.profile("codex", "bob", codex_auth("team", None, "bob"))
+        self.profile("codex", "other", codex_auth("acct-o", "other@example.com", "o"))
+        self.default("codex", codex_auth("team", "alice@example.com", "alice"))
+        code, _, err = self.run_cli("use", "codex", "other")
+        self.assertEqual(code, 2)
+        self.assertIn("alice@example.com, which no profile holds", err)
+        self.assertIn(b"bob", bob.read_bytes())
+
+    def test_one_email_in_two_workspaces_is_two_logins(self):
+        county = self.profile("codex", "hello-county", codex_auth("ws-county", "hello@example.com", "c1",
+                                                                  user="user-hello"), age=600)
+        personal = self.profile("codex", "hello-personal", codex_auth("ws-personal", "hello@example.com", "p1",
+                                                                      user="user-hello"), age=600)
+        live = codex_auth("ws-personal", "hello@example.com", "p2", user="user-hello",
+                          refreshed="2026-12-05T00:00:00Z")
+        default = self.default("codex", live)
+        code, payload, _ = self.run_cli("use", "codex", "hello-county")
+        self.assertEqual((code, payload["previous"]["profile"]), (0, "hello-personal"))
+        self.assertEqual(personal.read_bytes(), live)
+        self.assertIn(b"c1", county.read_bytes())
+        self.assertEqual(default.read_bytes(), county.read_bytes())
+        # The personal login written back by a session left open is a revert, email or not.
+        self.sessions, self.started = [4242], {4242: "1"}
+        self.run_cli("use", "codex", "hello-personal")
+        self.run_cli("use", "codex", "hello-county")
+        default.write_bytes(live)
+        payload = self.run_cli("current", "codex")[1]
+        self.assertEqual((payload["profile"], payload["reverted"]), ("hello-personal", True))
+
+    def test_a_grok_file_naming_two_accounts_matches_neither(self):
+        a = self.profile("grok", "a", grok_auth(("u-1", "a@example.com"), refresh="a"))
+        b = self.profile("grok", "b", grok_auth(("u-2", "b@example.com"), refresh="b"))
+        self.default("grok", grok_auth(("u-1", "a@example.com"), ("u-2", "b@example.com"), refresh="both"))
+        code, _, err = self.run_cli("use", "grok", "b")
+        self.assertEqual(code, 2)
+        self.assertIn("no profile holds", err)
+        self.assertNotIn(b"both", a.read_bytes() + b.read_bytes())
+        code, payload, _ = self.run_cli("use", "grok", "b", "--save-current", "pair")
+        self.assertEqual((code, payload["previous"]["profile"]), (0, "pair"))
+
+    def test_a_switch_cut_short_leaves_nothing_behind_to_lose(self):
+        work = self.profile("codex", "work", codex_auth("acct-w", "work@example.com", "w1"), age=600)
+        self.profile("codex", "home", codex_auth("acct-h", "home@example.com", "h"))
+        self.codex_home.mkdir(parents=True)
+        leftover = codex_auth("acct-w", "work@example.com", "w-left", refreshed="2026-12-03T00:00:00Z")
+        (self.codex_home / ".firstchair-outgoing.json").write_bytes(leftover)
+        self.assertEqual(self.run_cli("use", "codex", "home")[0], 0)
+        self.assertEqual(work.read_bytes(), leftover)
+        # A refused switch puts the default back where it was.
+        default = self.default("codex", codex_auth("acct-x", "stranger@example.com", "x"))
+        before = default.read_bytes()
+        self.assertEqual(self.run_cli("use", "codex", "home")[0], 2)
+        self.assertEqual(default.read_bytes(), before)
+        self.assertFalse((self.codex_home / ".firstchair-outgoing.json").exists())
+
+    def test_a_symlinked_default_is_refused_and_stray_entries_are_ignored(self):
+        self.profile("codex", "home", codex_auth("acct-h", "home@example.com", "h"))
+        (self.root / "codex/Notes.txt").write_text("not a profile")
+        (self.root / "codex/stray-file").write_text("not a folder")
+        target = self.codex_home.parent / "real-auth.json"
+        self.codex_home.mkdir(parents=True)
+        target.write_bytes(codex_auth("acct-h", "home@example.com", "h"))
+        (self.codex_home / "auth.json").symlink_to(target)
+        code, _, err = self.run_cli("use", "codex", "home")
+        self.assertEqual(code, 2)
+        self.assertIn("symbolic link", err)
+        self.assertTrue((self.codex_home / "auth.json").is_symlink())
+        self.assertEqual([p["profile"] for p in self.run_cli("list")[1]["profiles"] if p["provider"] == "codex"],
+                         ["home"])
+
+    def test_an_unreadable_default_is_refused_where_it_is(self):
+        self.profile("codex", "home", codex_auth("acct-h", "home@example.com", "h"))
+        default = self.default("codex", b"x" * (2 << 20))  # Over the size limit.
+        for _ in range(2):
+            code, _, err = self.run_cli("use", "codex", "home")
+            self.assertEqual(code, 2)
+            self.assertIn("too large", err)
+        self.assertTrue(default.exists())
+        self.assertFalse((self.codex_home / ".firstchair-outgoing.json").exists())
+
+    def test_an_interrupted_switch_is_put_back_by_sync_and_current(self):
+        self.profile("codex", "work", codex_auth("acct-w", "work@example.com", "w1"))
+        self.codex_home.mkdir(parents=True)
+        stranded = codex_auth("acct-w", "work@example.com", "w2", refreshed="2026-12-03T00:00:00Z")
+        aside = self.codex_home / ".firstchair-outgoing.json"
+        aside.write_bytes(stranded)
+        payload = self.run_cli("current", "codex")[1]
+        self.assertEqual(payload["email"], "work@example.com")
+        self.assertEqual((self.codex_home / "auth.json").read_bytes(), stranded)
+        self.assertFalse(aside.exists())
+        # With a newer default already back in place, sync saves the stranded copy instead.
+        aside.write_bytes(codex_auth("acct-w", "work@example.com", "w-old", refreshed="2026-11-01T00:00:00Z"))
+        self.run_cli("sync", "codex")
+        self.assertFalse(aside.exists())
+        kept = [p.read_bytes() for p in (self.root / "codex/work").glob(".replaced-*.json")]
+        self.assertTrue(any(b"w-old" in data for data in kept))
+
+    def test_without_hard_links_an_unsaved_login_is_never_dropped(self):
+        from firstchair import accounts
+
+        self.profile("codex", "home", codex_auth("acct-h", "home@example.com", "h"))
+        default = self.default("codex", codex_auth("acct-x", "stranger@example.com", "only-copy"))
+        real_link = os.link
+
+        def no_links(source, target, *a, **k):
+            if not default.exists():  # A session writes the default during the refused switch.
+                default.write_bytes(codex_auth("acct-y", "late@example.com", "late"))
+            raise PermissionError("no hard links on this filesystem")
+
+        with patch.object(accounts.os, "link", side_effect=no_links):
+            code, _, _ = self.run_cli("use", "codex", "home")
+        self.assertEqual(code, 2)
+        self.assertIs(os.link, real_link)
+        everything = b"".join(p.read_bytes() for p in self.state.rglob("*") if p.is_file()) + default.read_bytes()
+        self.assertIn(b"only-copy", everything)
+
+    def test_old_switch_records_and_mixed_claims_still_match(self):
+        from firstchair.accounts import identify, stale_running
+
+        self.started = {4242: "boot-1:100"}
+        self.assertEqual(stale_running({"stale": [{"pid": 4242, "started": "100"}]}), 1)
+        sub_only = identify("codex", codex_auth("ws", "me@example.com", "a"))
+        both = json.loads(codex_auth("ws", "me@example.com", "b", user="user-1"))
+        both_identity = identify("codex", json.dumps(both).encode())
+        self.assertTrue(sub_only.matches(both_identity), "no shared claim: email and workspace decide")
+        other = identify("codex", codex_auth("ws", "me@example.com", "c", user="user-2"))
+        self.assertFalse(both_identity.matches(other), "the same claim naming another user")
+        # One user signed in with Google on one copy and a password on the other.
+        google, password = (json.loads(codex_auth("ws", "me@example.com", n, user="user-1")) for n in "gp")
+        for data, sub in ((google, "google-oauth2|1"), (password, "auth0|1")):
+            head, body, sig = data["tokens"]["id_token"].split(".")
+            claims = json.loads(base64.urlsafe_b64decode(body + "=="))
+            claims["sub"] = sub
+            data["tokens"]["id_token"] = ".".join(
+                (head, base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=").decode(), sig))
+        self.assertTrue(identify("codex", json.dumps(google).encode()).matches(
+            identify("codex", json.dumps(password).encode())))
+
     def test_default_home_inside_profiles_is_refused(self):
         work = self.profile("codex", "work", codex_auth("acct-w", "work@example.com", "w"))
         with patch.dict(os.environ, {"CODEX_HOME": str(work.parent)}):
@@ -452,6 +656,25 @@ class SessionScanTests(unittest.TestCase):
         self.assertEqual(mac, "Mon Dec  7 09:00:00 2026")
         self.assertIsNone(process_started(4242, platform="darwin", run_ps=lambda pid: ""))
         self.assertIsNone(process_started(4242, proc_root=self.proc, platform="win32"))
+
+    def test_start_time_carries_the_boot_id(self):
+        self.process(4242, ["codex"], {})
+        fields = ["S", *map(str, range(4, 22)), "8675309", "0"]
+        (self.proc / "4242/stat").write_text(f"4242 (codex) {' '.join(fields)}\n")
+        (self.proc / "sys/kernel/random").mkdir(parents=True)
+        (self.proc / "sys/kernel/random/boot_id").write_text("boot-1\n")
+        self.assertEqual(process_started(4242, proc_root=self.proc, platform="linux"), "boot-1:8675309")
+
+    def test_macos_skips_and_finds_the_calling_session(self):
+        from firstchair.accounts import _ps_ancestors, _scan_ps
+
+        me = os.getpid()
+        parents = {me: 900, 900: 800, 800: 1}
+        self.assertEqual(_ps_ancestors(lambda pid: parents.get(pid, 0)), {me, 900, 800})
+        output = "  800 /opt/homebrew/bin/codex TERM=x\n  700 /opt/homebrew/bin/codex TERM=x\n"
+        family = {me, 900, 800}
+        self.assertEqual(_scan_ps("codex", self.home, output, ancestors=family), [700])
+        self.assertEqual(_scan_ps("codex", self.home, output, ancestors=family, callers=True), [800])
 
     def test_macos_reads_ps_and_unknown_platforms_report_none(self):
         output = (
