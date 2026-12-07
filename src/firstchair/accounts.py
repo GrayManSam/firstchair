@@ -11,7 +11,8 @@ import stat
 import subprocess
 import sys
 import tempfile
-from collections.abc import Generator
+import time
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -318,6 +319,149 @@ def _use_lock(provider: str) -> Generator[Path]:
         os.close(handle)
 
 
+class SessionsRunning(ValueError):
+    """Provider sessions are running on the default home, so a switch could be undone."""
+
+    def __init__(self, provider: str, pids: list[int]) -> None:
+        self.pids = pids
+        super().__init__(
+            f"{len(pids)} {provider} session(s) are running on the default sign-in (PIDs "
+            f"{', '.join(map(str, pids))}) and could write their old account back. Quit them, "
+            "or pass --force and restart them after the switch"
+        )
+
+
+def _is_provider_command(provider: str, argv: list[str], executable: str) -> bool:
+    if not argv:
+        return False
+    names = {os.path.basename(argv[0]), os.path.basename(executable)}
+    if provider in names:
+        return True  # Native binary, including `codex app-server` and ~/.grok/bin/grok.
+    # Grok Build runs as ~/.grok/downloads/grok-<os>-<arch>, reached through the
+    # ~/.grok/bin/grok and ~/.grok/bin/agent links.
+    if provider == "grok" and (
+        any(re.fullmatch(r"grok-[a-z0-9]+-[a-z0-9_]+(\.exe)?", name) for name in names)
+        or "/.grok/bin/" in argv[0]
+    ):
+        return True
+    if provider == "codex" and any(name.startswith("node") for name in names):
+        script = next((argument for argument in argv[1:] if not argument.startswith("-")), "")
+        return script.endswith(("/codex", "/codex.js"))
+    return False
+
+
+def _uses_default_home(provider: str, environment: dict[str, str], home: Path) -> bool:
+    value = environment.get(HOME_VARIABLE[provider])
+    if not value or not os.path.isabs(value):
+        return True  # Unset is the default home; a relative one is counted to be safe.
+    return Path(value).resolve() == home.resolve()
+
+
+def _ancestors(proc_root: Path) -> set[int]:
+    pids = {os.getpid()}
+    pid = os.getpid()
+    for _ in range(64):
+        try:
+            status = (proc_root / str(pid) / "status").read_text(errors="replace")
+        except OSError:
+            break
+        parent = next((int(line.split()[1]) for line in status.splitlines()
+                       if line.startswith("PPid:") and line.split()[1:2] and line.split()[1].isdigit()), 0)
+        if parent <= 1 or parent in pids:
+            break
+        pids.add(parent)
+        pid = parent
+    return pids
+
+
+def _scan_proc(provider: str, home: Path, proc_root: Path) -> list[int]:
+    skip = _ancestors(proc_root)
+    found: list[int] = []
+    for entry in proc_root.iterdir():
+        if not entry.name.isdigit() or int(entry.name) in skip:
+            continue
+        try:
+            if entry.stat().st_uid != os.getuid():
+                continue
+            argv = [part.decode(errors="replace") for part in (entry / "cmdline").read_bytes().split(b"\0") if part]
+        except OSError:
+            continue  # Gone, or not ours to read.
+        try:
+            executable = os.readlink(entry / "exe")
+        except OSError:
+            executable = ""
+        if not _is_provider_command(provider, argv, executable):
+            continue
+        try:
+            raw = (entry / "environ").read_bytes()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            found.append(int(entry.name))  # Ours but unreadable: count it.
+            continue
+        environment: dict[str, str] = {}
+        for part in raw.split(b"\0"):
+            key, equals, value = part.decode(errors="replace").partition("=")
+            if equals:
+                environment.setdefault(key, value)
+        if _uses_default_home(provider, environment, home):
+            found.append(int(entry.name))
+    return sorted(found)
+
+
+def _run_ps() -> str:
+    return subprocess.run(
+        ("ps", "-E", "-ww", "-U", str(os.getuid()), "-o", "pid=,command="),
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=10, check=True,
+    ).stdout
+
+
+def _scan_ps(provider: str, home: Path, output: str) -> list[int]:
+    """Best effort for macOS: `ps -E` appends the environment to the command, split by spaces."""
+    skip = {os.getpid(), os.getppid()}
+    found: list[int] = []
+    for line in output.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        if not pid.isdigit() or int(pid) in skip:
+            continue
+        words = command.split()
+        environment: dict[str, str] = {}
+        argv: list[str] = []
+        for word in words:
+            key, equals, value = word.partition("=")
+            if equals and re.fullmatch(r"[A-Z_][A-Z0-9_]*", key):
+                environment[key] = value
+            elif not environment:
+                argv.append(word)
+        if _is_provider_command(provider, argv, "") and _uses_default_home(provider, environment, home):
+            found.append(int(pid))
+    return sorted(found)
+
+
+def running_sessions(
+    provider: str, *, home: Path | None = None, proc_root: Path = Path("/proc"),
+    platform: str = sys.platform, run_ps: Callable[[], str] = _run_ps,
+) -> list[int] | None:
+    """PIDs of the provider's CLI sessions on the default home, or None when unknown."""
+    home = home or default_home(provider)
+    try:
+        if proc_root.is_dir() and platform.startswith("linux"):
+            return _scan_proc(provider, home, proc_root)
+        if platform == "darwin":
+            return _scan_ps(provider, home, run_ps())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def _last_use(folder: Path) -> dict[str, object] | None:
+    try:
+        record = json.loads((folder / ".last-use.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError, RecursionError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
 def _profile_identities(provider: str) -> list[tuple[str, Path, Identity]]:
     found: list[tuple[str, Path, Identity]] = []
     for item in list_profiles(include_cswap=False):
@@ -334,20 +478,43 @@ def _profile_identities(provider: str) -> list[tuple[str, Path, Identity]]:
 
 def current_signin(provider: str) -> dict[str, object]:
     provider = _switchable(provider)
-    current = _read_auth(default_home(provider) / AUTH_FILE, follow=True)
+    home = default_home(provider)
+    current = _read_auth(home / AUTH_FILE, follow=True)
     identity = identify(provider, current[0]) if current else None
+    known = _profile_identities(provider)
     profile = None
     if identity is not None:
-        profile = next((name for name, _, known in _profile_identities(provider) if known.matches(identity)), None)
-    return {"provider": provider, "email": identity.email if identity else None, "profile": profile}
+        profile = next((name for name, _, other in known if other.matches(identity)), None)
+    last = _last_use(profile_root() / provider)
+    reverted = False
+    if identity is not None and last is not None:
+        def holds(side: object) -> bool:
+            if not isinstance(side, dict):
+                return False
+            name, email = side.get("profile"), side.get("email")
+            if any(other.matches(identity) for found, _, other in known if found == name):
+                return True
+            return isinstance(email, str) and email.lower() in identity.emails
+
+        reverted = holds(last.get("previous")) and not holds(last)
+    running = running_sessions(provider, home=home)
+    return {
+        "provider": provider, "email": identity.email if identity else None, "profile": profile,
+        "lastUse": last, "reverted": reverted, "running": None if running is None else len(running),
+    }
 
 
-def use_signin(provider: str, target: str, save_current: str | None) -> dict[str, object]:
+def use_signin(
+    provider: str, target: str, save_current: str | None, *, force: bool = False,
+) -> dict[str, object]:
     provider = _switchable(provider)
     if save_current is not None and not PROFILE_NAME.fullmatch(save_current):
         raise ValueError("profile names use 1–32 lowercase letters, digits, hyphens, or underscores")
     home = default_home(provider)
     with _use_lock(provider) as folder:
+        running = running_sessions(provider, home=home)
+        if running and not force:
+            raise SessionsRunning(provider, running)
         target_path = profile_home(provider, target) / AUTH_FILE
         chosen = _read_auth(target_path, follow=False)
         if chosen is None:
@@ -401,9 +568,12 @@ def use_signin(provider: str, target: str, save_current: str | None) -> dict[str
         if install:
             home.mkdir(mode=0o700, parents=True, exist_ok=True)
             _write_private(default_path, chosen[0])
+        record = {"at": int(time.time()), "profile": target, "email": target_identity.email, "previous": previous}
+        _write_private(folder / ".last-use.json", json.dumps(record).encode())
     return {
         "provider": provider, "profile": target, "email": target_identity.email,
         "previous": previous, "savedBack": saved_back, "already": already,
+        "runningPids": running,
     }
 
 
@@ -437,7 +607,10 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
         description=(
             "Copy a named sign-in into the provider's default home ($CODEX_HOME or ~/.codex, "
             "$GROK_HOME or ~/.grok). The sign-in it replaces is saved back into its own profile "
-            "first, so a refreshed token is kept. " + SESSION_NOTE
+            "first, so a refreshed token is kept. It refuses while a Codex or Grok session runs on the "
+            "default home, since that session keeps its old account in memory and may write its "
+            "tokens back when it refreshes, undoing the switch. Quit those sessions first. "
+            "`auth current` reports such a revert, and running auth use again repairs it."
         ),
     )
     use.add_argument("provider", choices=LOGIN)
@@ -445,6 +618,10 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     use.add_argument(
         "--save-current", metavar="NAME",
         help="Keep a default sign-in that no profile holds as a new profile NAME",
+    )
+    use.add_argument(
+        "--force", action="store_true",
+        help="Switch even while sessions run on the default sign-in; restart them after",
     )
 
 
@@ -457,8 +634,17 @@ def execute(args: argparse.Namespace) -> int:
             print(json.dumps(current_signin(args.provider), indent=2))
             return 0
         if args.auth_command == "use":
-            print(json.dumps(use_signin(args.provider, args.profile, args.save_current), indent=2))
-            print(SESSION_NOTE, file=sys.stderr)
+            try:
+                switched = use_signin(args.provider, args.profile, args.save_current, force=args.force)
+            except SessionsRunning as error:
+                print(json.dumps({"error": str(error), "running": len(error.pids), "pids": error.pids}),
+                      file=sys.stderr)
+                return 2
+            print(json.dumps(switched, indent=2))
+            if switched["runningPids"]:
+                print("Restart the sessions still running on the old sign-in.", file=sys.stderr)
+            elif switched["runningPids"] is None:
+                print(SESSION_NOTE, file=sys.stderr)
             return 0
         if args.auth_command in {"usage", "clear-cooldown"}:
             from . import rotation  # Imported here: rotation imports this module.

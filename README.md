@@ -300,9 +300,17 @@ firstchair auth use codex personal
 since the provider may have refreshed its token. A default sign-in that no
 profile holds is refused; pass `--save-current NAME` to keep it as a new
 profile. The replaced file is also kept once, as `.last-default.json` in
-the provider's profile folder. A Codex or Grok session already running on
-the default sign-in keeps its old account in memory and may write its
-tokens back when it refreshes. Start new sessions after a switch.
+the provider's profile folder.
+
+A Codex or Grok session already running on the default sign-in keeps its
+old account in memory and may write its tokens back when it refreshes,
+undoing the switch. So `auth use` refuses while such a session runs and
+lists its PIDs: quit them, or pass `--force` and restart them after.
+`auth current` shows the last switch, whether the default has since gone
+back to the previous account (`"reverted": true`), and how many sessions
+run on the default home. Running `auth use` again repairs a revert: the
+written-back account is saved into its own profile and the chosen one is
+put back.
 
 **claude-swap.** If you keep several Claude logins in
 [claude-swap](https://github.com/realiti4/claude-swap) 1.2.0 or newer, set

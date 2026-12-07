@@ -9,8 +9,12 @@
   copy is newer. A default sign-in that no profile holds is refused;
   `--save-current NAME` keeps it as a new profile. `auth current
   codex|grok` names the default sign-in's email and profile. Neither runs
-  the provider or prints a token. Sessions already running keep their old
-  account.
+  the provider or prints a token. A Codex or Grok session already running
+  on the default sign-in can write its old account back when it refreshes,
+  so `auth use` refuses while one runs (found through `/proc` on Linux and
+  `ps` on macOS) and names the PIDs; `--force` switches anyway. `auth
+  current` shows the last switch, whether it was reverted, and how many
+  sessions run on the default. Running `auth use` again repairs a revert.
 - `delegate finish NAME --discard` throws a job away unjudged: worktree and
   branch removed, no verdict recorded. Finishing a trial run with
   `--delete-branch --force` recorded its work as rejected, which steers

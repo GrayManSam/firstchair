@@ -567,9 +567,23 @@ default one, for example by a worker, is not overwritten. A default sign-in
 that no profile holds is refused unless `--save-current NAME` saves it as a
 new profile. `auth current codex|grok` prints the default sign-in's email
 and matching profile. Neither prints tokens. Claude's default sign-in is
-switched with cswap. A Codex or Grok session already running on the default
-sign-in keeps its old account in memory and may write its tokens back when
-it refreshes. Start new sessions after a switch.
+switched with cswap.
+
+A Codex or Grok session already running on the default sign-in keeps its
+old account in memory and may write its tokens back when it refreshes,
+undoing the switch. Before it swaps, `auth use` looks for such sessions: on
+Linux it reads `/proc` for your own `codex` (native, Node or `app-server`)
+or `grok` processes whose `CODEX_HOME` or `GROK_HOME` is unset or names the
+default home, skipping itself and its parents. On macOS it reads
+`ps -E -ww` as a best effort. Elsewhere the count is unknown and the switch
+goes ahead with a warning. If any are found it refuses with exit 2 and
+`{"error", "running", "pids"}`; `--force` switches anyway, and those
+sessions should be restarted. Each switch is recorded, without tokens or
+ids, in `.last-use.json` (`at`, `profile`, `email`, `previous`). `auth
+current` adds `lastUse`, `reverted` (the default now holds the previous
+account, not the chosen one) and `running` (sessions on the default home,
+or null when unknown). Running `auth use` again repairs a revert: the
+written-back sign-in is the fresher copy and is saved into its profile.
 
 `auth check` without an alias examines the current native login. Grok's
 check sends a small fixed prompt because its CLI has no status subcommand.

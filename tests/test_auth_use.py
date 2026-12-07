@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from firstchair.accounts import profile_home
+from firstchair.accounts import profile_home, running_sessions
 from firstchair.cli import main
 
 SECRET = "SENTINEL-TOKEN-"
@@ -62,6 +62,11 @@ class AuthUseTests(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
         self.root = self.state / "firstchair/accounts"
+        # No real session on this machine may count; scanner tests use a fake /proc.
+        self.sessions: list[int] | None = []
+        scanner = patch("firstchair.accounts.running_sessions", side_effect=lambda *a, **k: self.sessions)
+        scanner.start()
+        self.addCleanup(scanner.stop)
 
     def profile(self, provider: str, name: str, data: bytes | None = None, *, age: float = 0) -> Path:
         path = profile_home(provider, name, create=True) / "auth.json"
@@ -107,9 +112,9 @@ class AuthUseTests(unittest.TestCase):
         self.assertEqual(payload, {
             "provider": "codex", "profile": "home", "email": "home@example.com",
             "previous": {"profile": "work", "email": "work@example.com"},
-            "savedBack": True, "already": False,
+            "savedBack": True, "already": False, "runningPids": [],
         })
-        self.assertIn("Start new sessions", err)
+        self.assertEqual(err, "")  # No session was found on the default home.
         self.assertEqual(work.read_bytes(), rotated)
         self.assertEqual(default.read_bytes(), home.read_bytes())
         backup = self.root / "codex/.last-default.json"
@@ -118,7 +123,14 @@ class AuthUseTests(unittest.TestCase):
             self.assertPrivate(path)
 
         code, payload, _ = self.run_cli("current", "codex")
-        self.assertEqual((code, payload), (0, {"provider": "codex", "email": "home@example.com", "profile": "home"}))
+        self.assertEqual(code, 0)
+        last = payload.pop("lastUse")
+        self.assertEqual(payload, {"provider": "codex", "email": "home@example.com", "profile": "home",
+                                   "reverted": False, "running": 0})
+        self.assertIsInstance(last.pop("at"), int)
+        self.assertEqual(last, {"profile": "home", "email": "home@example.com",
+                                "previous": {"profile": "work", "email": "work@example.com"}})
+        self.assertPrivate(self.root / "codex/.last-use.json")
         # The lock and backup do not show up as profiles.
         code, payload, _ = self.run_cli("list")
         self.assertEqual(sorted(item["profile"] for item in payload["profiles"]), ["home", "work"])
@@ -157,7 +169,8 @@ class AuthUseTests(unittest.TestCase):
         self.assertEqual(default.read_bytes(), stranger)
 
         code, payload, _ = self.run_cli("current", "codex")
-        self.assertEqual(payload, {"provider": "codex", "email": "stranger@example.com", "profile": None})
+        self.assertEqual(payload, {"provider": "codex", "email": "stranger@example.com", "profile": None,
+                                   "lastUse": None, "reverted": False, "running": 0})
 
         code, _, err = self.run_cli("use", "codex", "work", "--save-current", "work")
         self.assertEqual(code, 2)
@@ -181,7 +194,8 @@ class AuthUseTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("cannot read", err)
         code, payload, _ = self.run_cli("current", "codex")
-        self.assertEqual(payload, {"provider": "codex", "email": None, "profile": None})
+        self.assertEqual(payload, {"provider": "codex", "email": None, "profile": None,
+                                   "lastUse": None, "reverted": False, "running": 0})
         code, payload, _ = self.run_cli("use", "codex", "work", "--save-current", "junk")
         self.assertEqual(code, 0)
         self.assertEqual(payload["previous"], {"profile": "junk", "email": None})
@@ -234,6 +248,51 @@ class AuthUseTests(unittest.TestCase):
                 self.assertEqual(code, 2)
                 self.assertIn(hint, err)
 
+    def test_running_sessions_block_the_switch_unless_forced(self):
+        self.profile("codex", "work", codex_auth("acct-w", "work@example.com", "w"))
+        self.sessions = [4242, 4343]
+        code, _, err = self.run_cli("use", "codex", "work")
+        self.assertEqual(code, 2)
+        error = json.loads(err)
+        self.assertEqual((error["running"], error["pids"]), (2, [4242, 4343]))
+        self.assertIn("--force", error["error"])
+        self.assertFalse((self.codex_home / "auth.json").exists())
+        self.assertFalse((self.root / "codex/.last-use.json").exists())
+        code, payload, err = self.run_cli("use", "codex", "work", "--force")
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["runningPids"], [4242, 4343])
+        self.assertIn("Restart", err)
+        self.sessions = None  # Unknown: the switch goes ahead with the general warning.
+        code, payload, err = self.run_cli("current", "codex")
+        self.assertIsNone(payload["running"])
+        code, payload, err = self.run_cli("use", "codex", "work")
+        self.assertEqual((code, payload["runningPids"]), (0, None))
+        self.assertIn("Start new sessions", err)
+
+    def test_a_session_that_writes_back_is_reported_and_repaired(self):
+        work = self.profile("codex", "work", codex_auth("acct-w", "work@example.com", "w1"), age=600)
+        home = self.profile("codex", "home", codex_auth("acct-h", "home@example.com", "h"), age=600)
+        default = self.default("codex", codex_auth("acct-w", "work@example.com", "w2"), age=300)
+        self.assertEqual(self.run_cli("use", "codex", "home")[0], 0)
+        self.assertIn(b"w2", work.read_bytes())
+
+        # A Codex session still on "work" refreshes and writes its account back.
+        reverted = codex_auth("acct-w", "work@example.com", "w3")
+        default.write_bytes(reverted)
+        code, payload, _ = self.run_cli("current", "codex")
+        self.assertEqual((payload["profile"], payload["reverted"]), ("work", True))
+        self.assertEqual(payload["lastUse"]["profile"], "home")
+
+        # Running auth use again keeps w3 in "work" and puts "home" back.
+        code, payload, _ = self.run_cli("use", "codex", "home")
+        self.assertEqual(code, 0)
+        self.assertTrue(payload["savedBack"])
+        self.assertEqual(payload["previous"]["profile"], "work")
+        self.assertEqual(work.read_bytes(), reverted)
+        self.assertEqual(default.read_bytes(), home.read_bytes())
+        code, payload, _ = self.run_cli("current", "codex")
+        self.assertEqual((payload["profile"], payload["reverted"]), ("home", False))
+
     def test_default_home_inside_profiles_is_refused(self):
         work = self.profile("codex", "work", codex_auth("acct-w", "work@example.com", "w"))
         with patch.dict(os.environ, {"CODEX_HOME": str(work.parent)}):
@@ -244,3 +303,75 @@ class AuthUseTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(hasattr(os, "getuid"), "POSIX process ownership")
+class SessionScanTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.proc = Path(folder.name) / "proc"
+        self.home = Path(folder.name) / "home/.codex"
+        self.home.mkdir(parents=True)
+
+    def process(self, pid: int, argv: list[str], env: dict[str, str], *, exe: str = "", ppid: int = 1):
+        entry = self.proc / str(pid)
+        entry.mkdir(parents=True)
+        (entry / "cmdline").write_bytes(b"\0".join(arg.encode() for arg in argv) + b"\0")
+        (entry / "environ").write_bytes(b"".join(f"{k}={v}".encode() + b"\0" for k, v in env.items()))
+        (entry / "status").write_text(f"Name:\tx\nPPid:\t{ppid}\n")
+        if exe:
+            (entry / "exe").symlink_to(exe)
+
+    def scan(self, provider: str = "codex", home: Path | None = None) -> list[int] | None:
+        return running_sessions(provider, home=home or self.home, proc_root=self.proc, platform="linux")
+
+    def test_finds_codex_and_grok_sessions_on_the_default_home(self):
+        self.process(100, ["codex"], {"HOME": "/home/someone"}, exe="/opt/codex/vendor/codex")
+        self.process(101, ["/usr/bin/node", "--no-warnings", "/usr/lib/node_modules/@openai/codex/bin/codex"], {})
+        self.process(102, ["codex", "app-server"], {"CODEX_HOME": str(self.home)})
+        self.process(103, ["codex"], {"CODEX_HOME": "/elsewhere/profile"})  # A named profile.
+        self.process(104, ["python3", "-m", "firstchair", "auth", "use", "codex", "work"], {})
+        self.process(105, ["/usr/bin/node", "/srv/app/server.js"], {})
+        (self.proc / "self").mkdir()
+        self.assertEqual(self.scan(), [100, 101, 102])
+        grok_home = self.home.parent / ".grok"
+        self.process(200, ["/home/someone/.grok/bin/grok"], {})
+        self.process(201, ["grok"], {"GROK_HOME": str(grok_home)})
+        self.process(202, ["grok"], {"GROK_HOME": "/elsewhere"})
+        self.assertEqual(self.scan("grok", grok_home), [200, 201])
+
+    def test_grok_build_as_it_really_runs(self):
+        # ~/.grok/bin/grok and ~/.grok/bin/agent link to ~/.grok/downloads/grok-<os>-<arch>.
+        grok_home = self.home.parent / ".grok"
+        real = "/home/someone/.grok/downloads/grok-linux-x86_64"
+        self.process(300, ["grok-linux-x86_64"], {}, exe=real)
+        self.process(301, ["/home/someone/.grok/bin/agent", "--print"], {})
+        self.process(302, ["agent"], {}, exe="/usr/bin/some-other-agent")  # Not Grok.
+        self.process(303, ["grok-linux-x86_64"], {"GROK_HOME": "/elsewhere"}, exe=real)
+        self.assertEqual(self.scan("grok", grok_home), [300, 301])
+
+    def test_skips_our_own_process_and_its_parents(self):
+        me, parent = os.getpid(), os.getpid() + 100000
+        self.process(me, ["python3", "firstchair"], {}, ppid=parent)
+        self.process(parent, ["codex"], {}, ppid=1)  # A Codex session ran this command.
+        self.process(parent + 1, ["codex"], {})
+        self.assertEqual(self.scan(), [parent + 1])
+
+    def test_macos_reads_ps_and_unknown_platforms_report_none(self):
+        output = (
+            f"  300 /opt/homebrew/bin/codex CODEX_HOME={self.home} TERM=xterm\n"
+            "  301 /opt/homebrew/bin/codex CODEX_HOME=/elsewhere TERM=xterm\n"
+            "  302 /usr/local/bin/node /usr/local/bin/codex PATH=/usr/bin\n"
+            "  303 /bin/zsh -l\n"
+        )
+        found = running_sessions("codex", home=self.home, proc_root=self.proc, platform="darwin",
+                                 run_ps=lambda: output)
+        self.assertEqual(found, [300, 302])
+
+        def broken() -> str:
+            raise OSError("no ps")
+
+        self.assertIsNone(running_sessions("codex", home=self.home, proc_root=self.proc,
+                                           platform="darwin", run_ps=broken))
+        self.assertIsNone(running_sessions("codex", home=self.home, proc_root=self.proc, platform="win32"))
