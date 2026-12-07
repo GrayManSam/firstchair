@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0a4
+
 - `auth use codex|grok PROFILE` makes a named sign-in the default one
   that plain `codex` and `grok` use, as `cswap switch` does for Claude.
   The sign-in it replaces is saved back into its own profile first, since
