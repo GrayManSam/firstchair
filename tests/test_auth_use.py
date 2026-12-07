@@ -3,13 +3,14 @@ import contextlib
 import io
 import json
 import os
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from firstchair.accounts import profile_home, running_sessions
+from firstchair.accounts import calling_sessions, profile_home, running_sessions
 from firstchair.cli import main
 
 SECRET = "SENTINEL-TOKEN-"
@@ -67,6 +68,10 @@ class AuthUseTests(unittest.TestCase):
         scanner = patch("firstchair.accounts.running_sessions", side_effect=lambda *a, **k: self.sessions)
         scanner.start()
         self.addCleanup(scanner.stop)
+        self.callers: list[int] = []
+        caller = patch("firstchair.accounts.calling_sessions", side_effect=lambda *a, **k: self.callers)
+        caller.start()
+        self.addCleanup(caller.stop)
 
     def profile(self, provider: str, name: str, data: bytes | None = None, *, age: float = 0) -> Path:
         path = profile_home(provider, name, create=True) / "auth.json"
@@ -112,7 +117,7 @@ class AuthUseTests(unittest.TestCase):
         self.assertEqual(payload, {
             "provider": "codex", "profile": "home", "email": "home@example.com",
             "previous": {"profile": "work", "email": "work@example.com"},
-            "savedBack": True, "already": False, "runningPids": [],
+            "savedBack": True, "already": False, "runningPids": [], "callerPids": [],
         })
         self.assertEqual(err, "")  # No session was found on the default home.
         self.assertEqual(work.read_bytes(), rotated)
@@ -269,6 +274,17 @@ class AuthUseTests(unittest.TestCase):
         self.assertEqual((code, payload["runningPids"]), (0, None))
         self.assertIn("Start new sessions", err)
 
+    def test_the_session_that_asked_for_the_switch_is_told_to_restart(self):
+        self.profile("codex", "work", codex_auth("acct-w", "work@example.com", "w"))
+        self.profile("codex", "home", codex_auth("acct-h", "home@example.com", "h"))
+        self.callers = [777]  # A Codex on the default home ran `firstchair auth use`.
+        code, payload, err = self.run_cli("use", "codex", "work")
+        self.assertEqual((code, payload["callerPids"]), (0, [777]))
+        self.assertIn("still holds the old account", err)
+        code, payload, err = self.run_cli("use", "codex", "work")  # Already there: nothing to restart.
+        self.assertTrue(payload["already"])
+        self.assertNotIn("still holds", err)
+
     def test_a_session_that_writes_back_is_reported_and_repaired(self):
         work = self.profile("codex", "work", codex_auth("acct-w", "work@example.com", "w1"), age=600)
         home = self.profile("codex", "home", codex_auth("acct-h", "home@example.com", "h"), age=600)
@@ -357,6 +373,9 @@ class SessionScanTests(unittest.TestCase):
         self.process(parent, ["codex"], {}, ppid=1)  # A Codex session ran this command.
         self.process(parent + 1, ["codex"], {})
         self.assertEqual(self.scan(), [parent + 1])
+        # The calling session doesn't block, but it is reported: it keeps its old account too.
+        with patch.object(sys, "platform", "linux"):
+            self.assertEqual(calling_sessions("codex", home=self.home, proc_root=self.proc), [parent])
 
     def test_macos_reads_ps_and_unknown_platforms_report_none(self):
         output = (

@@ -374,11 +374,14 @@ def _ancestors(proc_root: Path) -> set[int]:
     return pids
 
 
-def _scan_proc(provider: str, home: Path, proc_root: Path) -> list[int]:
-    skip = _ancestors(proc_root)
+def _scan_proc(provider: str, home: Path, proc_root: Path, *, callers: bool = False) -> list[int]:
+    """Sessions on the default home: other processes, or (callers) the ones this command runs under."""
+    ancestors = _ancestors(proc_root)
     found: list[int] = []
     for entry in proc_root.iterdir():
-        if not entry.name.isdigit() or int(entry.name) in skip:
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        if (int(entry.name) in ancestors) != callers:
             continue
         try:
             if entry.stat().st_uid != os.getuid():
@@ -454,6 +457,21 @@ def running_sessions(
     return None
 
 
+def calling_sessions(provider: str, *, home: Path | None = None, proc_root: Path = Path("/proc")) -> list[int]:
+    """A Codex or Grok session on the default home that this command runs under (Linux only).
+
+    It doesn't block the switch: it asked for it. But it keeps its old account in
+    memory like any other session, so it must be restarted afterwards.
+    """
+    home = home or default_home(provider)
+    try:
+        if proc_root.is_dir() and sys.platform.startswith("linux"):
+            return _scan_proc(provider, home, proc_root, callers=True)
+    except (OSError, ValueError):
+        pass
+    return []
+
+
 def _last_use(folder: Path) -> dict[str, object] | None:
     try:
         record = json.loads((folder / ".last-use.json").read_text(encoding="utf-8"))
@@ -515,6 +533,7 @@ def use_signin(
         running = running_sessions(provider, home=home)
         if running and not force:
             raise SessionsRunning(provider, running)
+        callers = calling_sessions(provider, home=home)
         target_path = profile_home(provider, target) / AUTH_FILE
         chosen = _read_auth(target_path, follow=False)
         if chosen is None:
@@ -573,7 +592,7 @@ def use_signin(
     return {
         "provider": provider, "profile": target, "email": target_identity.email,
         "previous": previous, "savedBack": saved_back, "already": already,
-        "runningPids": running,
+        "runningPids": running, "callerPids": callers,
     }
 
 
@@ -641,6 +660,9 @@ def execute(args: argparse.Namespace) -> int:
                       file=sys.stderr)
                 return 2
             print(json.dumps(switched, indent=2))
+            if switched["callerPids"] and not switched["already"]:
+                print(f"The {args.provider} session that ran this command still holds the old account. "
+                      "Restart it, or it may write that account back.", file=sys.stderr)
             if switched["runningPids"]:
                 print("Restart the sessions still running on the old sign-in.", file=sys.stderr)
             elif switched["runningPids"] is None:
