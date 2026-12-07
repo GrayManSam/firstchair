@@ -309,12 +309,21 @@ doesn't stop you, but it lists those sessions' PIDs and records them.
 Restart them when convenient; `--strict` refuses instead. `auth current`
 shows the last switch and reports `"reverted": true` when the default has
 gone back to the previous account while one of those sessions still runs.
-Signing back in yourself after they exit is not a revert. Running
-`auth use` again repairs a revert: the written-back account is saved into
-its own profile and the chosen one is put back. `auth sync codex|grok`
-saves the default sign-in's current tokens into its profile, so a session
-that writes an old account back costs nothing; Lockstep runs it whenever
-the file changes.
+Signing back in yourself after they exit is not a revert. (With no session
+list on this platform, the account alone decides.) Running `auth use` again
+repairs a revert: the written-back account is saved into its own profile
+and the chosen one is put back. `auth sync codex|grok` saves the default
+sign-in's current tokens into its profile; run often (Lockstep runs it
+whenever the file changes), it keeps the window in which a write-back can
+lose a newer token small.
+
+Codex logs in to one ChatGPT workspace, so one email in two workspaces is
+two profiles (say `hello-county` and `hello-personal`); profiles match by
+user and workspace, never by a shared workspace alone. Whichever copy of a
+login has the newer tokens (Codex's own `last_refresh`, then file dates) is
+kept, and a copy that is not kept is saved beside it as `.replaced-*.json`
+(the five newest), so no refresh token is dropped. A default `auth.json`
+that is a symbolic link is refused, since a switch would replace it.
 
 **claude-swap.** If you keep several Claude logins in
 [claude-swap](https://github.com/realiti4/claude-swap) 1.2.0 or newer, set

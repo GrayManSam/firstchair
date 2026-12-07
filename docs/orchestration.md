@@ -595,9 +595,23 @@ is the fresher copy and is saved into its profile.
 `auth sync codex|grok` saves the default sign-in into each profile that
 holds its account, when the default is newer and differs, under the same
 lock. Providers rotate refresh tokens, so until it is saved the default
-copy is the only live one; syncing often means a session writing an old
-account back can't cost the account it replaced. It prints `{provider,
-email, profile, saved}`.
+copy is the only live one; syncing often keeps the window in which a
+session writing an old account back could lose a newer token small. It
+prints `{provider, email, profile, saved}`.
+
+Which copy of a login is newer is read from its contents first (Codex's
+`last_refresh`, then the id token's `iat`) and from file dates only when
+those can't tell. A copy that is not kept is saved beside it as
+`.replaced-<ns>.json` (mode 0600, the five newest). `auth use` first moves
+the default `auth.json` aside to `.firstchair-outgoing.json` in the default
+home, so a provider that writes its tokens during the switch creates a new
+file instead of being overwritten; the new sign-in is installed only where
+no file exists (a hard link), and anything written meanwhile is saved into
+its profile first. A file left aside by an interrupted switch is saved the
+same way on the next one. Codex logins match by ChatGPT user id or email
+within the same workspace (`tokens.account_id`), never by the workspace
+alone; Grok files match only on the same set of accounts. A symbolic link
+as the default `auth.json` is refused.
 
 `auth check` without an alias examines the current native login. Grok's
 check sends a small fixed prompt because its CLI has no status subcommand.
