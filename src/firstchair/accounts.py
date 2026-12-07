@@ -212,9 +212,14 @@ class Identity:
     def matches(self, other: "Identity") -> bool:
         if self.workspace and other.workspace and self.workspace != other.workspace:
             return False  # One email in two workspaces is two logins.
-        # The whole set: a Grok file naming two accounts is neither of them alone.
-        if self.ids and other.ids:
-            return self.ids == other.ids
+        # ids are "claim:value". Each claim both sides carry must name the same
+        # set: a Grok file naming two accounts is neither of them alone.
+        shared = {i.partition(":")[0] for i in self.ids} & {i.partition(":")[0] for i in other.ids}
+        if shared:
+            return all(
+                {i for i in self.ids if i.startswith(claim + ":")} == {i for i in other.ids if i.startswith(claim + ":")}
+                for claim in shared
+            )
         if self.emails and other.emails:
             return self.emails == other.emails
         return False  # Nothing that names a person on one side: never guess.
@@ -271,10 +276,12 @@ def identify(provider: str, data: bytes) -> Identity | None:
             profile = claims.get("https://api.openai.com/profile")
             auth = claims.get("https://api.openai.com/auth")
             auth = auth if isinstance(auth, dict) else {}
-            for key in (auth.get("chatgpt_user_id"), auth.get("user_id"), claims.get("sub")):
+            # Every per-user id the token names, tagged by claim, so two copies
+            # compare like with like whichever claims each carries.
+            for claim, key in (("chatgpt_user_id", auth.get("chatgpt_user_id")),
+                               ("user_id", auth.get("user_id")), ("sub", claims.get("sub"))):
                 if isinstance(key, str) and key:
-                    ids.append(key)
-                    break  # One per-user id, from the same claim on every login.
+                    ids.append(f"{claim}:{key}")
             for email in (claims.get("email"), profile.get("email") if isinstance(profile, dict) else None):
                 if isinstance(email, str) and email:
                     emails.append(email)
@@ -283,7 +290,7 @@ def identify(provider: str, data: bytes) -> Identity | None:
         for entry in payload.values():
             if isinstance(entry, dict):
                 if isinstance(entry.get("user_id"), str) and entry["user_id"]:
-                    ids.append(entry["user_id"])
+                    ids.append(f"user_id:{entry['user_id']}")
                 if isinstance(entry.get("email"), str) and entry["email"]:
                     emails.append(entry["email"])
     if not ids and not emails:
@@ -580,7 +587,11 @@ def stale_running(record: dict[str, object] | None, **options: object) -> int | 
         if not isinstance(entry, dict) or not isinstance(entry.get("pid"), int):
             continue
         started = process_started(entry["pid"], **options)  # type: ignore[arg-type]
-        if started is not None and started == entry.get("started"):
+        recorded = entry.get("started")
+        if started is None or not isinstance(recorded, str):
+            continue
+        # 0.1.0a4 recorded the Linux start tick without the boot id.
+        if started == recorded or (":" not in recorded and started.rpartition(":")[2] == recorded):
             alive += 1
     return alive
 
@@ -627,16 +638,24 @@ def _profile_identities(provider: str) -> list[tuple[str, Path, Identity]]:
 BACKUPS_KEPT = 5
 
 
-def _keep_backup(folder: Path, data: bytes) -> None:
+def _keep_backup(folder: Path, data: bytes, *, unclaimed: bool = False) -> None:
     """Keep a sign-in that is about to be dropped, so no refresh token is ever lost.
 
-    Written as .replaced-<ns>.json beside it, 0600; the newest BACKUPS_KEPT stay.
+    In a profile: .replaced-<ns>.json, 0600, the newest BACKUPS_KEPT distinct
+    copies. A sign-in no profile holds goes to the provider folder as
+    .unclaimed-<ns>.json and is never pruned: it may be an account's only copy.
     """
-    _write_private(folder / f".replaced-{time.time_ns()}.json", data)
-    kept = sorted(folder.glob(".replaced-*.json"))
-    for old in kept[:-BACKUPS_KEPT]:
+    prefix = ".unclaimed-" if unclaimed else ".replaced-"
+    existing = sorted(folder.glob(f"{prefix}*.json"))
+    for path in existing:
         with contextlib.suppress(OSError):
-            old.unlink()
+            if path.read_bytes() == data:
+                return  # Already kept.
+    _write_private(folder / f"{prefix}{time.time_ns()}.json", data)
+    if not unclaimed:
+        for old in sorted(folder.glob(f"{prefix}*.json"))[:-BACKUPS_KEPT]:
+            with contextlib.suppress(OSError):
+                old.unlink()
 
 
 def _newer(provider: str, data: bytes, modified: int, copy: tuple[bytes, int]) -> bool:
@@ -680,7 +699,8 @@ def sync_signin(provider: str) -> dict[str, object]:
     """
     provider = _switchable(provider)
     home = default_home(provider)
-    with _use_lock(provider):
+    with _use_lock(provider) as folder:
+        _recover_aside(provider, folder, home)
         current = _read_auth(home / AUTH_FILE, follow=True)
         identity = identify(provider, current[0]) if current else None
         if current is None or identity is None:
@@ -696,6 +716,9 @@ def sync_signin(provider: str) -> dict[str, object]:
 def current_signin(provider: str) -> dict[str, object]:
     provider = _switchable(provider)
     home = default_home(provider)
+    if (home / ".firstchair-outgoing.json").exists() or (home / ".firstchair-outgoing.json").is_symlink():
+        with _use_lock(provider) as folder:
+            _recover_aside(provider, folder, home)
     current = _read_auth(home / AUTH_FILE, follow=True)
     identity = identify(provider, current[0]) if current else None
     known = _profile_identities(provider)
@@ -736,23 +759,46 @@ def _absorb(provider: str, folder: Path, data: bytes, modified: int) -> None:
         (name, path) for name, path, known in _profile_identities(provider)
         if identity is not None and known.matches(identity)
     ]
-    if not matches or not _save_back(provider, matches, data, modified):
-        _keep_backup(folder, data)
+    if not matches:
+        _keep_backup(folder, data, unclaimed=True)
+    elif not _save_back(provider, matches, data, modified):
+        pass  # Already the same as its profile, or kept beside it by _save_back.
 
 
 def _put_back(provider: str, folder: Path, aside: Path, default_path: Path) -> None:
-    """Return a default sign-in taken aside, unless a newer one was written meanwhile."""
+    """Return a default sign-in taken aside; if a newer one was written meanwhile, save it instead."""
     try:
         os.link(aside, default_path)
+        aside.unlink()
+        return
     except FileExistsError:
-        data = aside.read_bytes()
-        _absorb(provider, folder, data, aside.lstat().st_mtime_ns)
-    except OSError:
+        pass
+    except OSError:  # No hard links here.
         if not default_path.exists():
             os.replace(aside, default_path)
             return
-    with contextlib.suppress(FileNotFoundError):
-        aside.unlink()
+    left = _read_auth(aside, follow=False)
+    if left is not None:
+        _absorb(provider, folder, *left)
+    aside.unlink()
+
+
+def _recover_aside(provider: str, folder: Path, home: Path) -> None:
+    """A switch cut short (killed, power loss) can leave the default taken aside.
+
+    Put it back when no default exists, else save it into its profile. Runs
+    under the use lock, from every command that reads or writes sign-ins.
+    """
+    aside = home / ".firstchair-outgoing.json"
+    if not (aside.exists() or aside.is_symlink()):
+        return
+    try:
+        _put_back(provider, folder, aside, home / AUTH_FILE)
+    except (OSError, ValueError) as error:
+        raise ValueError(
+            f"{aside} was left by an interrupted switch and can't be restored ({error}); "
+            f"move it back to {home / AUTH_FILE} or out of the way"
+        ) from None
 
 
 def _install(provider: str, folder: Path, data: bytes, default_path: Path, aside: Path) -> None:
@@ -774,9 +820,13 @@ def _install(provider: str, folder: Path, data: bytes, default_path: Path, aside
                 return
             except FileExistsError:
                 pass
-            except OSError:  # No hard links on this filesystem: the best this can do.
-                os.replace(temporary, default_path)
-                return
+            except OSError:
+                # No hard links on this filesystem: replace only while no default
+                # exists. A write in the instant between check and replace can
+                # still be lost here; nothing better is possible without links.
+                if not default_path.exists():
+                    os.replace(temporary, default_path)
+                    return
         finally:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(temporary)
@@ -789,8 +839,13 @@ def _install(provider: str, folder: Path, data: bytes, default_path: Path, aside
                 f"the default {provider} sign-in keeps changing; it was left as the {provider} session wrote it. "
                 f"Quit the {provider} sessions and retry"
             )
-        os.rename(default_path, aside)
-        _absorb(provider, folder, aside.read_bytes(), aside.lstat().st_mtime_ns)
+        try:
+            os.rename(default_path, aside)
+        except FileNotFoundError:
+            continue  # Gone again before it could be taken: just try the install again.
+        left = _read_auth(aside, follow=False)
+        if left is not None:
+            _absorb(provider, folder, *left)
         aside.unlink()
     raise AssertionError("unreachable")
 
@@ -821,19 +876,24 @@ def use_signin(
                 "Make it a regular file first"
             )
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _recover_aside(provider, folder, home)
+        # Check the default can be read before moving anything: an unreadable
+        # one is refused where it is.
+        _read_auth(default_path, follow=False)
         # Take the default aside first, so a provider writing it during the
         # switch creates a new file instead of being overwritten unseen.
         aside = home / ".firstchair-outgoing.json"
-        if aside.is_symlink() or aside.exists():  # Left by a switch that was cut short.
-            left = _read_auth(aside, follow=False)
-            if left is not None:
-                _absorb(provider, folder, *left)
-            aside.unlink()
+        current: tuple[bytes, int] | None = None
         try:
             os.rename(default_path, aside)
-            current: tuple[bytes, int] | None = _read_auth(aside, follow=False)
         except FileNotFoundError:
-            current = None
+            pass
+        else:
+            try:
+                current = _read_auth(aside, follow=False)
+            except BaseException:
+                _put_back(provider, folder, aside, default_path)
+                raise
         previous: dict[str, object] = {"profile": None, "email": None}
         saved_back = already = False
         install = True
@@ -875,7 +935,12 @@ def use_signin(
                 _put_back(provider, folder, aside, default_path)
             raise
         if install:
-            _install(provider, folder, chosen[0], default_path, aside)
+            try:
+                _install(provider, folder, chosen[0], default_path, aside)
+            except BaseException:
+                _recover_aside(provider, folder, home)
+                raise
+            # Saved already: into a profile, --save-current, or .last-default.json.
             with contextlib.suppress(FileNotFoundError):
                 aside.unlink()
         elif current is not None:

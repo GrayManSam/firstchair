@@ -5,15 +5,20 @@
 - `auth use` no longer loses a refresh token that Codex or Grok rotates
   during the switch: the default sign-in is moved aside first, the new one
   is installed only where no file exists, and anything written meanwhile is
-  saved into its profile.
+  saved into its profile. A default that can't be read is refused where it
+  is, and a switch cut short (killed, power loss) is put back by the next
+  `auth use`, `auth sync` or `auth current`.
 - Which copy of a login is newer is judged by its tokens (Codex's
   `last_refresh`, then the id token's `iat`) before file dates, and a copy
-  that isn't kept is saved as `.replaced-*.json` in the profile (five kept)
-  instead of being dropped.
+  that isn't kept is saved as `.replaced-*.json` in the profile (five
+  distinct copies kept) instead of being dropped. A sign-in no profile holds
+  is kept as `.unclaimed-*.json` in the provider folder and never pruned.
 - Codex profiles match by user and workspace: a shared ChatGPT workspace id
   alone no longer matches a teammate's profile, and one email in two
-  workspaces is two logins. Grok files naming several accounts match only
-  the same set.
+  workspaces is two logins; ids are compared claim by claim, so copies
+  whose tokens carry different claims still match by email. Grok files
+  naming several accounts match only the same set. Switch records from
+  0.1.0a4 are still read.
 - `auth current` judges a revert by the recorded profile, so the same email
   in another workspace counts; the email is used only if the profile is gone.
 - A symbolic-link default `auth.json` is refused, stray files in the

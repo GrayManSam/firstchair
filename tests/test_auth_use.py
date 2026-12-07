@@ -424,13 +424,18 @@ class AuthUseTests(unittest.TestCase):
         self.profile("codex", "home", codex_auth("acct-h", "home@example.com", "h"))
         older = codex_auth("acct-w", "work@example.com", "w-default", refreshed="2026-12-04T00:00:00Z")
         self.default("codex", older)
-        for _ in range(7):  # Backups are capped.
+        for _ in range(3):  # The same copy is kept once.
             self.default("codex", older)
             self.run_cli("use", "codex", "home")
         self.assertEqual(work.read_bytes(), fresher)
+        self.assertEqual([p.read_bytes() for p in work.parent.glob(".replaced-*.json")], [older])
+        for n in range(7):  # Distinct copies: the newest five stay.
+            self.default("codex", codex_auth("acct-w", "work@example.com", f"w-{n}",
+                                             refreshed="2026-12-04T00:00:00Z"))
+            self.run_cli("use", "codex", "home")
         kept = sorted(work.parent.glob(".replaced-*.json"))
         self.assertEqual(len(kept), 5)
-        self.assertTrue(all(path.read_bytes() == older for path in kept))
+        self.assertIn(b"w-6", kept[-1].read_bytes())
 
     def test_a_shared_workspace_alone_never_matches(self):
         # Bob's id token names no one; Alice is in the same ChatGPT workspace.
@@ -503,6 +508,64 @@ class AuthUseTests(unittest.TestCase):
         self.assertTrue((self.codex_home / "auth.json").is_symlink())
         self.assertEqual([p["profile"] for p in self.run_cli("list")[1]["profiles"] if p["provider"] == "codex"],
                          ["home"])
+
+    def test_an_unreadable_default_is_refused_where_it_is(self):
+        self.profile("codex", "home", codex_auth("acct-h", "home@example.com", "h"))
+        default = self.default("codex", b"x" * (2 << 20))  # Over the size limit.
+        for _ in range(2):
+            code, _, err = self.run_cli("use", "codex", "home")
+            self.assertEqual(code, 2)
+            self.assertIn("too large", err)
+        self.assertTrue(default.exists())
+        self.assertFalse((self.codex_home / ".firstchair-outgoing.json").exists())
+
+    def test_an_interrupted_switch_is_put_back_by_sync_and_current(self):
+        self.profile("codex", "work", codex_auth("acct-w", "work@example.com", "w1"))
+        self.codex_home.mkdir(parents=True)
+        stranded = codex_auth("acct-w", "work@example.com", "w2", refreshed="2026-12-03T00:00:00Z")
+        aside = self.codex_home / ".firstchair-outgoing.json"
+        aside.write_bytes(stranded)
+        payload = self.run_cli("current", "codex")[1]
+        self.assertEqual(payload["email"], "work@example.com")
+        self.assertEqual((self.codex_home / "auth.json").read_bytes(), stranded)
+        self.assertFalse(aside.exists())
+        # With a newer default already back in place, sync saves the stranded copy instead.
+        aside.write_bytes(codex_auth("acct-w", "work@example.com", "w-old", refreshed="2026-11-01T00:00:00Z"))
+        self.run_cli("sync", "codex")
+        self.assertFalse(aside.exists())
+        kept = [p.read_bytes() for p in (self.root / "codex/work").glob(".replaced-*.json")]
+        self.assertTrue(any(b"w-old" in data for data in kept))
+
+    def test_without_hard_links_an_unsaved_login_is_never_dropped(self):
+        from firstchair import accounts
+
+        self.profile("codex", "home", codex_auth("acct-h", "home@example.com", "h"))
+        default = self.default("codex", codex_auth("acct-x", "stranger@example.com", "only-copy"))
+        real_link = os.link
+
+        def no_links(source, target, *a, **k):
+            if not default.exists():  # A session writes the default during the refused switch.
+                default.write_bytes(codex_auth("acct-y", "late@example.com", "late"))
+            raise PermissionError("no hard links on this filesystem")
+
+        with patch.object(accounts.os, "link", side_effect=no_links):
+            code, _, _ = self.run_cli("use", "codex", "home")
+        self.assertEqual(code, 2)
+        self.assertIs(os.link, real_link)
+        everything = b"".join(p.read_bytes() for p in self.state.rglob("*") if p.is_file()) + default.read_bytes()
+        self.assertIn(b"only-copy", everything)
+
+    def test_old_switch_records_and_mixed_claims_still_match(self):
+        from firstchair.accounts import identify, stale_running
+
+        self.started = {4242: "boot-1:100"}
+        self.assertEqual(stale_running({"stale": [{"pid": 4242, "started": "100"}]}), 1)
+        sub_only = identify("codex", codex_auth("ws", "me@example.com", "a"))
+        both = json.loads(codex_auth("ws", "me@example.com", "b", user="user-1"))
+        both_identity = identify("codex", json.dumps(both).encode())
+        self.assertTrue(sub_only.matches(both_identity), "no shared claim: email and workspace decide")
+        other = identify("codex", codex_auth("ws", "me@example.com", "c", user="user-2"))
+        self.assertFalse(both_identity.matches(other), "the same claim naming another user")
 
     def test_default_home_inside_profiles_is_refused(self):
         work = self.profile("codex", "work", codex_auth("acct-w", "work@example.com", "w"))
