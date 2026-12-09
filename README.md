@@ -266,6 +266,21 @@ firstchair auth login claude personal
 firstchair auth list
 ```
 
+**Add the account you just signed in with**, the way `cswap add` works for
+Claude. Sign in with the assistant's own CLI, quit it, then add:
+
+```sh
+codex login          # or: grok login · copilot, then /login · agy (first run signs in)
+firstchair auth add  # saves every assistant's current sign-in as a named account
+```
+
+The account is named after its email (`hello.county@…` becomes
+`hello-county`) unless you give a name (`firstchair auth add codex work`).
+An account already saved isn't added twice; its fresh tokens are saved into
+it instead. Added accounts join `auth use`, the switch engine and worker
+rotation straight away. Sign in with the next account and run
+`firstchair auth add` again to add it.
+
 When a seat runs out of usage, Firstchair keeps the work already done and
 moves on to the next seat you named. With `--rotate-accounts`, every
 named sign-in joins a pool of up to 100. Before each stage or worker,
@@ -290,7 +305,9 @@ same thing as bars, with the switch point marked.
 
 **Default sign-in.** Plain `codex`, `grok` and `copilot` use their default
 home (`$CODEX_HOME` or `~/.codex`, `$GROK_HOME` or `~/.grok`,
-`$COPILOT_HOME` or `~/.copilot`). To make a named sign-in the default one,
+`$COPILOT_HOME` or `~/.copilot`). Antigravity keeps its one sign-in in the
+system keyring (Linux, through `secret-tool`), so its named accounts are
+copies of that keyring item and `auth use agy NAME` writes one back. To make a named sign-in the default one,
 as `cswap switch` does for Claude:
 
 ```sh
@@ -425,7 +442,7 @@ Report security problems through the [security policy](SECURITY.md).
 | `firstchair conduct plan\|run\|status\|cancel\|resume` | A score of several workers, or a preset such as `build-review-fix` |
 | `firstchair stats` | How each provider, model and effort did, by kind of work |
 | `firstchair bench plan\|run` | Measure seats on fixed tasks with hidden tests (uses real quota) |
-| `firstchair auth login\|check\|list\|use\|current\|sync\|usage\|clear-cooldown` | Named sign-ins, the default sign-in, and their usage |
+| `firstchair auth add\|login\|check\|list\|use\|current\|sync\|usage\|clear-cooldown` | Named sign-ins, the default sign-in, and their usage |
 | `firstchair auth watch` | Auto-switch the default Codex, Grok and Copilot sign-in on real usage |
 
 Every command takes `--help`. Commands print JSON, so scripts and agent

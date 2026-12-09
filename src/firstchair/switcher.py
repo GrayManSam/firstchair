@@ -39,7 +39,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-PROVIDERS = ("codex", "grok", "copilot")
+PROVIDERS = ("codex", "grok", "copilot", "agy")
 STRATEGIES = ("balance", "threshold")
 DEFAULTS: dict[str, object] = {
     "live": False,
@@ -62,6 +62,10 @@ DEFAULTS: dict[str, object] = {
 #   or `codex resume --last`, uses the new one.
 # - Copilot is treated like Codex (not verified to reload).
 HOT_RELOAD = ("grok",)
+# Antigravity keeps one sign-in in the keyring for every $HOME, so only the active
+# account can be read. The others keep the reading taken while they were active,
+# with every window whose reset time has passed counted as unused again.
+ACTIVE_ONLY = ("agy",)
 RESUME_HINT = {
     "codex": "codex resume --last continues a conversation on the new account",
     "copilot": "copilot --continue continues a conversation on the new account",
@@ -541,7 +545,7 @@ class Engine:
         candidates: list[Candidate] = []
         weights = settings["weights"]
         assert isinstance(weights, dict)
-        slow = provider in ("grok", "copilot")
+        slow = provider in ("grok", "copilot", "agy")
         for profile in profiles:
             key = account_key(provider, profile)
             entry = ledger.get(key) or {}
@@ -551,7 +555,8 @@ class Engine:
             fresh = isinstance(observed, (int, float)) and now - observed < interval - 5
             # A reader that just failed waits its interval too, so a slow failure isn't retried every poll.
             tried = self.attempted.get(key)
-            if not fresh and (tried is None or now - tried >= interval - 5):
+            remembered = provider in ACTIVE_ONLY and profile != active_name
+            if not fresh and not remembered and (tried is None or now - tried >= interval - 5):
                 self.attempted[key] = now
                 # The active account is read through the default home, whose tokens are the live ones.
                 quota = self._read(provider, None if profile == active_name else profile)
@@ -574,7 +579,11 @@ class Engine:
                 candidate.observed_at = float(obs) if isinstance(obs, (int, float)) else None
             rest = entry.get("cooldown_until") if isinstance(entry, dict) else None
             candidate.resting_until = float(rest) if isinstance(rest, (int, float)) else None
-            candidates.append(assess(candidate, threshold, now, stale_after=3 * interval + 60))
+            if remembered:
+                for window in candidate.windows:
+                    if isinstance(window[2], (int, float)) and window[2] <= now:
+                        window[0] = 0
+            candidates.append(assess(candidate, threshold, now, stale_after=None if remembered else 3 * interval + 60))
         if readings:
             self._store(readings)
 

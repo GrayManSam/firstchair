@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `firstchair auth add [PROVIDER] [NAME]`, like `cswap add`: sign in with the
+  assistant's own CLI, quit it, and add. The current sign-in of Codex, Grok,
+  Copilot or Antigravity becomes a named account (named after its email),
+  ready for `auth use`, the switch engine and rotation. An account already
+  saved gets its fresh tokens instead of a duplicate.
+- Antigravity can switch accounts: `auth use|current|sync agy`. Its sign-in
+  lives in the system keyring, so a named account is a copy of that item and a
+  switch writes it back, saving the replaced account's refreshed tokens first.
+- The switch engine covers Antigravity. Only the active Antigravity account
+  can be read (every account shares the keyring item), so the others use
+  their last reading, with windows that have since reset counted as unused.
+
 ## 0.1.0a7
 
 - Consent questions: when a CLI stops to ask the user something (Claude

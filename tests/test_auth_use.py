@@ -281,7 +281,7 @@ class AuthUseTests(unittest.TestCase):
         self.assertEqual(lock.read_text(), "4242\n")
 
     def test_unsupported_providers_are_refused(self):
-        for provider, hint in (("claude", "cswap"), ("agy", "codex, grok and copilot")):
+        for provider, hint in (("claude", "cswap"),):
             for argv in (("use", provider, "work"), ("current", provider)):
                 code, _, err = self.run_cli(*argv)
                 self.assertEqual(code, 2)
