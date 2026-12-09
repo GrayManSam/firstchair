@@ -10,8 +10,10 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from time import monotonic
@@ -34,6 +36,11 @@ from .usage import Reply, Usage
 from .versions import check_version, read_version
 
 PROVIDERS = ("codex", "claude", "grok", "copilot", "agy")
+# Every stage name a run record may hold, across all run patterns.
+STAGE_NAMES = (
+    "plan", "review", "synthesize", "answer", "draft", "judge", "escalate",
+    "critic-1", "critic-2", "critic-3", "revise",
+)
 # A read-only Grok turn. The delegate and conduct read workers use this same list.
 GROK_READ_TOOLS = "read_file,list_dir,grep"
 GROK_READ_DENY = ("mcp__*", "Edit", "Write", "Bash", "run_terminal_command", "WebFetch")
@@ -338,6 +345,8 @@ class LiveSession:
     exhausted: list[dict[str, object]] = field(default_factory=list)
     rotation: Rotation | None = None
     selections: list[dict[str, object]] = field(default_factory=list)
+    # Critics ask in parallel threads; this guards the shared bookkeeping.
+    _lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
     def seats(self) -> list[LiveProvider]:
         chosen: list[LiveProvider] = []
@@ -395,66 +404,84 @@ class LiveSession:
             entries.append({"provider": seat.provider, "profile": seat.profile, "roles": roles})
         return entries
 
-    def _available(self, preferred: LiveProvider) -> list[LiveProvider]:
+    def _available(self, preferred: LiveProvider, avoid: str | None = None) -> list[LiveProvider]:
+        """Seats not retired yet: the preferred one first, seats of `avoid`'s provider last."""
         spent = self.spent()
         available = [seat for seat in self.seats() if (seat.provider, seat.profile) not in spent]
         key = (preferred.provider, preferred.profile)
-        return [seat for seat in available if (seat.provider, seat.profile) == key] + [
-            seat for seat in available if (seat.provider, seat.profile) != key
+        first = [seat for seat in available if (seat.provider, seat.profile) == key]
+        rest = [seat for seat in available if (seat.provider, seat.profile) != key]
+        return first + [seat for seat in rest if seat.provider != avoid] + [
+            seat for seat in rest if seat.provider == avoid
         ]
 
-    def _ask(self, stage: str, prompt: str, preferred: LiveProvider) -> str:
-        seats = self._available(preferred)
-        candidates: list[dict[str, object]] | None = None
-        if self.rotation is not None and seats:
-            seats, candidates = self.rotation.choose(seats, preferred)
-        if not seats:
-            code = self.exhausted[-1].get("error") if self.exhausted else (
-                "rate_limited" if candidates else "provider_unavailable"
-            )
-            raise ProviderError(str(code))
-        if candidates is not None:
-            # Why this account: every candidate's standing when the stage began.
-            self.selections.append({
-                "stage": stage,
-                "account": account_key(seats[0].provider, seats[0].profile),
-                "candidates": candidates,
-            })
+    def _ask(self, stage: str, prompt: str, preferred: LiveProvider, avoid: str | None = None) -> str:
+        with self._lock:
+            seats = self._available(preferred, avoid)
+            candidates: list[dict[str, object]] | None = None
+            if self.rotation is not None and seats:
+                seats, candidates = self.rotation.choose(seats, preferred)
+            if not seats:
+                code = self.exhausted[-1].get("error") if self.exhausted else (
+                    "rate_limited" if candidates else "provider_unavailable"
+                )
+                raise ProviderError(str(code))
+            selection: dict[str, object] | None = None
+            if candidates is not None:
+                # Why this account: every candidate's standing when the stage began.
+                selection = {
+                    "stage": stage,
+                    "account": account_key(seats[0].provider, seats[0].profile),
+                    "candidates": candidates,
+                }
+                self.selections.append(selection)
         error: ProviderError | None = None
         for seat in seats:
-            self.attempted += 1
+            with self._lock:
+                self.attempted += 1
+            started, clock = datetime.now(UTC), monotonic()
             try:
                 reply = seat.ask(prompt)
             except ProviderError as caught:
-                if self.rotation is not None:
-                    self.rotation.observe(seat, None, str(caught))
-                if not is_transient(str(caught)):
-                    raise
-                self.exhausted.append({
-                    "provider": seat.provider,
-                    "profile": seat.profile,
-                    "error": str(caught),
-                    "stage": stage,
-                })
+                with self._lock:
+                    if self.rotation is not None:
+                        self.rotation.observe(seat, None, str(caught))
+                    if not is_transient(str(caught)):
+                        raise
+                    self.exhausted.append({
+                        "provider": seat.provider,
+                        "profile": seat.profile,
+                        "error": str(caught),
+                        "stage": stage,
+                    })
                 error = caught
                 continue
-            if self.rotation is not None:
-                self.rotation.observe(seat, reply.usage, None, reply.quota)
-                if candidates is not None:
-                    self.selections[-1]["account"] = account_key(seat.provider, seat.profile)
-            return self._record(stage, seat, reply)
+            with self._lock:
+                if self.rotation is not None:
+                    self.rotation.observe(seat, reply.usage, None, reply.quota)
+                    if selection is not None:
+                        selection["account"] = account_key(seat.provider, seat.profile)
+                return self._record(stage, seat, reply, started, monotonic() - clock)
         if error is None:
             raise ProviderError("provider_unavailable")
         raise error
 
-    def _record(self, stage: str, provider: LiveProvider, reply: Reply) -> str:
-        self.stages[stage] = {
+    def _record(
+        self, stage: str, provider: LiveProvider, reply: Reply,
+        started: datetime | None = None, seconds: float | None = None,
+    ) -> str:
+        entry: dict[str, object] = {
             "profile": provider.profile,
             "provider": provider.provider,
             "version": provider.version,
             "text": reply.text,
             "usage": reply.usage.as_record(),
+            "model": reply.model,
         }
+        if started is not None and seconds is not None:
+            entry["started_at"] = started.isoformat(timespec="seconds")
+            entry["seconds"] = round(seconds, 3)
+        self.stages[stage] = entry
         return reply.text
 
     def plan(self, task: str) -> str:
@@ -493,7 +520,7 @@ def _saved_stages(stages: object) -> dict[str, dict[str, object]]:
     if not isinstance(stages, dict):
         raise ValueError("invalid stage record")
     cleaned: dict[str, dict[str, object]] = {}
-    for name in ("plan", "review", "synthesize"):
+    for name in STAGE_NAMES:
         if name not in stages:
             continue
         stage = stages[name]

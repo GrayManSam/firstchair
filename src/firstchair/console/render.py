@@ -285,7 +285,8 @@ def run_line(run: Run, palette: Palette) -> Text:
     text = Text(no_wrap=True, overflow="ellipsis")
     text.append(status_mark(run.status, palette, pad=True))
     text.append(f"  {run.run_id[:8]}", style=palette.foreground)
-    text.append(f"  {run.project} · stage {run.stage}", style=palette.muted)
+    pattern = f"{run.pattern} · " if run.pattern not in (None, "review") else ""
+    text.append(f"  {run.project} · {pattern}stage {run.stage}", style=palette.muted)
     if run.session:
         text.append(f" · session {run.session}", style=palette.muted)
     return text

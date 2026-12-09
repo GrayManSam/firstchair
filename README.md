@@ -26,6 +26,7 @@ sign-in. There's no new service and no API keys.
 - [Install](#install)
 - [The console](#the-console)
 - [Get a reviewed answer](#get-a-reviewed-answer)
+- [Firstchair and Copilot Fusion](#firstchair-and-copilot-fusion)
 - [Run a team of workers](#run-a-team-of-workers)
 - [What each assistant can do](#what-each-assistant-can-do)
 - [Accounts and usage](#accounts-and-usage)
@@ -115,6 +116,10 @@ spelled out in words, not only shown as a color.
 2. **Review.** The reviewer critiques the plan.
 3. **Answer.** The lead writes the final answer with the review in hand.
 
+That's the default `review` pattern. `single`, `cascade` and `critique`
+shape the run differently, and `--effort-preset` picks one for you (see
+[Patterns and presets](#patterns-and-presets)).
+
 ```sh
 firstchair run --provider codex --reviewer claude --workspace . --format text \
   "Find the riskiest error handling in src/ and propose fixes"
@@ -131,17 +136,109 @@ empty temporary folder.
 | `--rotate-accounts` | Use every named sign-in and pick the one with the most room for each stage |
 | `--profile NAME`, `--reviewer-profile NAME` | Use a named sign-in |
 | `--timeout SECONDS`, `--total-timeout SECONDS` | Per-stage limit (default 600) and a budget for the whole run |
-| `--format text` | Print the plan, review and answer instead of the JSON record |
-| `--dry-run` | Show roles, versions and limits without starting a model |
+| `--pattern review\|single\|cascade\|critique` | How the run is shaped (see below). Defaults to `review` |
+| `--effort-preset standard\|high\|max` | Pick a pattern and fill the seats you didn't name from the assistants `doctor` verifies |
+| `--judge PROVIDER[:PROFILE]` | Cascade: who scores the draft. Defaults to the reviewer |
+| `--accept-score N` | Cascade: the lowest score, 1 to 5, that accepts the draft (default 3) |
+| `--escalate PROVIDER[:PROFILE]` | Cascade: who repairs a draft scored below the threshold. Defaults to the judge |
+| `--critic PROVIDER[:PROFILE]` | Critique: a critic. Repeatable, up to 3. Defaults to the reviewer |
+| `--format text` | Print the stages and the answer instead of the JSON record |
+| `--dry-run` | Show the pattern, each seat and why it was chosen, versions and limits, without starting a model |
 
-Every run is saved with each stage's text, the model versions and the token
-counts. `firstchair runs` lists them and `firstchair status RUN_ID` shows
-one. If a run stops partway, `firstchair resume RUN_ID` continues from the
-last finished stage. Add `--provider` to hand the rest to someone with
-usage left, or `--retry-exhausted` after a limit resets.
+### Patterns and presets
+
+`--pattern` picks how the run is shaped:
+
+| Pattern | Stages | Use it for |
+| --- | --- | --- |
+| `review` (default) | plan → review → answer | Today's flow: the lead plans, a reviewer critiques, the lead answers |
+| `single` | answer | A quick question one model can answer |
+| `cascade` | draft → judge → escalate | Let an efficient model try first. A read-only judge scores the draft from 1 to 5. At `--accept-score` or more the draft is the answer. Below it, the escalation seat repairs the draft using the judge's reason |
+| `critique` | draft → critique → revise | The lead drafts, up to three critics review the draft at the same time, and the lead revises with every critique |
+
+```sh
+# An efficient drafter, a judge from another vendor, and a stronger model when the score is low
+firstchair run --pattern cascade --provider grok --judge claude --escalate codex \
+  --workspace . "Explain how the retry logic in src/client.py handles timeouts"
+
+# Three critics from other vendors review Claude's draft in parallel
+firstchair run --pattern critique --provider claude \
+  --critic codex --critic grok --critic copilot --workspace . "Propose a schema migration plan"
+
+# Let Firstchair pick: high = cascade, from whatever is installed and verified
+firstchair run --effort-preset high --dry-run "Find the riskiest error handling in src/"
+```
+
+The judge must reply with exactly `{"score": 1-5, "reason": "..."}`. A reply
+that isn't valid JSON gets one retry with a stricter reminder. A second bad
+reply fails the run with `invalid_judge_verdict`, and the draft is never
+accepted by default. The score, the reason and the decision (`accept` or
+`escalate`) are saved under `cascade` in the run record.
+
+Critics see only the task and the draft. Critique works best when the
+critics come from vendors other than the drafter's. A critic, or a cascade
+judge, from the drafter's own provider is allowed, but Firstchair prints a
+warning and saves it with the run.
+
+`--effort-preset` maps effort to a pattern and a team:
+
+| Preset | Pattern | Seats it fills |
+| --- | --- | --- |
+| `standard` | `single` | The first verified assistant in the default order (Claude Code, Codex, Grok Build, Copilot, Antigravity) |
+| `high` | `cascade` | The drafter is the first verified assistant in the efficient-draft order (Grok Build, Antigravity, Copilot, Codex, Claude Code). The judge and the escalation seat are the first verified assistant from another vendor |
+| `max` | `critique` | The lead from the default order, and up to three critics, one from each other verified vendor |
+
+These orders are fixed defaults, not measurements. Anything you pass
+yourself, such as `--provider`, `--judge`, `--critic` or `--pattern`,
+overrides the preset. `--dry-run` shows the resolved pattern, every seat
+and why it was chosen.
+
+Every pattern runs read-only, and fallback, `--rotate-accounts` and the
+consent rules apply to every stage. When a seat runs out of usage, another
+seat in the run takes the stage. A judge, critic or escalation seat prefers
+one from another vendor than the drafter, and each handover is saved in the
+record's `exhausted` list.
+
+### Records and resume
+
+Every run is saved with each stage's text, the provider and its version,
+the model when the CLI reports it, the token counts and the stage's time.
+`firstchair runs` lists them with their pattern and current stage, and
+`firstchair status RUN_ID` shows one. If a run stops partway,
+`firstchair resume RUN_ID` continues from the last finished stage, for every
+pattern. A critic that finished is not asked again. Add `--provider` to hand
+the rest to someone with usage left, or `--retry-exhausted` after a limit
+resets.
 
 No assistant installed yet? `firstchair run --demo "Review the build"` runs
 the whole flow offline.
+
+## Firstchair and Copilot Fusion
+
+GitHub Copilot's Fusion plans each turn on GitHub's servers. It picks among
+Copilot's models: one model answers, or an efficient model drafts and a
+judge decides whether a stronger model should repair the draft, or critics
+from another model family review a draft. Effort levels choose which plans
+are allowed. It is built into Copilot, needs nothing to set up, and is billed
+per model through your Copilot plan. GitHub chooses the models for each turn,
+so you don't pick them yourself, and you see less of which models ran.
+
+Firstchair's `cascade` and `critique` patterns borrow those ideas and run
+them somewhere else:
+
+| | Copilot Fusion | Firstchair |
+| --- | --- | --- |
+| Where it runs | GitHub's servers, inside Copilot | Your machine, through each vendor's own CLI |
+| Models | Copilot's models, routed per turn | Codex, Claude Code, Grok Build, Copilot and Antigravity, on your own subscriptions |
+| Who picks | GitHub's router | You, or a preset you can read and override in `--dry-run` |
+| Critics | Another family within Copilot | Another vendor's CLI: a Claude draft reviewed by Codex, Grok and Copilot |
+| Records | Copilot's own reporting | Every stage saved with its text, provider, version, model when reported, tokens and time |
+| Accounts | Your Copilot plan | Several sign-ins per vendor, switched by real usage |
+| Beyond one answer | A conversation turn | Also worktree delegation and scores of parallel workers |
+
+They work well together. Firstchair can use Copilot as one seat among
+others, and another branch is adding `--model fusion` so that the Copilot
+seat itself can be Fusion.
 
 ## Run a team of workers
 
@@ -482,7 +579,7 @@ Report security problems through the [security policy](SECURITY.md).
 | --- | --- |
 | `fchair`, `firstchair`, `firstchair console` | Open the live console |
 | `firstchair doctor` | Find and version-check the assistants |
-| `firstchair run` | Plan, review and answer one task |
+| `firstchair run` | Answer one task: review (plan, review, answer), single, cascade or critique |
 | `firstchair runs`, `status`, `resume`, `recover` | List, show, continue or close out saved runs |
 | `firstchair delegate run\|list\|diff\|apply\|collect\|finish\|verdict` | One worker in its own worktree |
 | `firstchair conduct plan\|run\|status\|cancel\|resume` | A score of several workers, or a preset such as `build-review-fix` |

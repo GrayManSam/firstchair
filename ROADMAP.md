@@ -51,6 +51,13 @@ gate still needs real-provider runs and recovery rehearsals.
   Claude Code and Grok Build, with Codex on a rotated named sign-in. A
   failed worker now names its cause, such as `rate_limited` or
   `authorization_failed`.
+- Run patterns for `firstchair run`, after Copilot Fusion's per-turn plans:
+  `single`, `cascade` (draft, a judge's strict 1-5 score, escalation below
+  the threshold) and `critique` (up to three parallel critics, from other
+  vendors where installed), next to the default `review`. Effort presets
+  `standard`, `high` and `max` pick a pattern and a team from the verified
+  assistants. Every stage is saved with its model, tokens and time, and
+  every pattern resumes from its last finished stage.
 
 **Next, for the beta**
 

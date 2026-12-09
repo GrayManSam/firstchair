@@ -34,7 +34,7 @@ class StateListingTests(unittest.TestCase):
             for index, fields in enumerate((
                 {"stage": "private stage"},
                 {"status": ["private status"]},
-                {"schema_version": 2},
+                {"schema_version": 3},
                 {"run_id": "00000000-0000-4000-8000-000000000009"},
             )):
                 run_id = f"00000000-0000-4000-8000-00000000000{index}"
