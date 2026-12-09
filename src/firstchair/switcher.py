@@ -473,7 +473,8 @@ class Engine:
 
         # Always through auth use, so .last-use.json records every change and
         # Lockstep sees a switch, not a stale session writing its login back.
-        return use_signin(provider, profile, None, source="auto", reason=reason or None)
+        # Lockstep shows the reason as is in the browser's sign-in history: keep it short.
+        return use_signin(provider, profile, None, source="auto", reason=short_reason(reason))
 
     def _read(self, provider: str, profile: str | None) -> object:
         if self.reader is not None:
@@ -680,6 +681,17 @@ def session_note(provider: str, running: object) -> str:
     hint = RESUME_HINT.get(provider)
     return (f"; {count} open session(s) finish their work on the old account, uninterrupted"
             + (f" ({hint})" if hint else ""))
+
+
+REASON_LIMIT = 120
+
+
+def short_reason(reason: str) -> str | None:
+    """A switch reason for .last-use.json: one line, at most REASON_LIMIT characters."""
+    text = " ".join(reason.split())
+    if len(text) > REASON_LIMIT:
+        text = text[: REASON_LIMIT - 1].rstrip() + "…"
+    return text or None
 
 
 def mode_text(settings: dict[str, object]) -> str:

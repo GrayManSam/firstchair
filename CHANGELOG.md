@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The switch engine's reason in `.last-use.json` is one line of at most 120
+  characters; Lockstep shows it as is in the browser's sign-in history.
 - `firstchair auth add [PROVIDER] [NAME]`, like `cswap add`: sign in with the
   assistant's own CLI, quit it, and add. The current sign-in of Codex, Grok,
   Copilot or Antigravity becomes a named account (named after its email),

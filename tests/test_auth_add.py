@@ -173,5 +173,16 @@ class RememberedReadingTests(unittest.TestCase):
             self.assertEqual(engine.uses, [("agy", "b")])
 
 
+class ReasonTests(unittest.TestCase):
+    def test_reasons_are_short_single_lines(self) -> None:
+        from firstchair.switcher import REASON_LIMIT, short_reason
+
+        self.assertEqual(short_reason("a:  over\n5h line"), "a: over 5h line")
+        long = short_reason("x" * 300)
+        self.assertEqual(len(long), REASON_LIMIT)
+        self.assertTrue(long.endswith("…"))
+        self.assertIsNone(short_reason("  "))
+
+
 if __name__ == "__main__":
     unittest.main()
