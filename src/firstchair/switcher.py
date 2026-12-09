@@ -39,7 +39,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-PROVIDERS = ("codex", "grok", "copilot")
+PROVIDERS = ("codex", "grok", "copilot", "agy")
 STRATEGIES = ("balance", "threshold")
 DEFAULTS: dict[str, object] = {
     "live": False,
@@ -62,6 +62,10 @@ DEFAULTS: dict[str, object] = {
 #   or `codex resume --last`, uses the new one.
 # - Copilot is treated like Codex (not verified to reload).
 HOT_RELOAD = ("grok",)
+# Antigravity keeps one sign-in in the keyring for every $HOME, so only the active
+# account can be read. The others keep the reading taken while they were active,
+# with every window whose reset time has passed counted as unused again.
+ACTIVE_ONLY = ("agy",)
 RESUME_HINT = {
     "codex": "codex resume --last continues a conversation on the new account",
     "copilot": "copilot --continue continues a conversation on the new account",
@@ -469,7 +473,8 @@ class Engine:
 
         # Always through auth use, so .last-use.json records every change and
         # Lockstep sees a switch, not a stale session writing its login back.
-        return use_signin(provider, profile, None, source="auto", reason=reason or None)
+        # Lockstep shows the reason as is in the browser's sign-in history: keep it short.
+        return use_signin(provider, profile, None, source="auto", reason=short_reason(reason))
 
     def _read(self, provider: str, profile: str | None) -> object:
         if self.reader is not None:
@@ -541,7 +546,7 @@ class Engine:
         candidates: list[Candidate] = []
         weights = settings["weights"]
         assert isinstance(weights, dict)
-        slow = provider in ("grok", "copilot")
+        slow = provider in ("grok", "copilot", "agy")
         for profile in profiles:
             key = account_key(provider, profile)
             entry = ledger.get(key) or {}
@@ -551,7 +556,8 @@ class Engine:
             fresh = isinstance(observed, (int, float)) and now - observed < interval - 5
             # A reader that just failed waits its interval too, so a slow failure isn't retried every poll.
             tried = self.attempted.get(key)
-            if not fresh and (tried is None or now - tried >= interval - 5):
+            remembered = provider in ACTIVE_ONLY and profile != active_name
+            if not fresh and not remembered and (tried is None or now - tried >= interval - 5):
                 self.attempted[key] = now
                 # The active account is read through the default home, whose tokens are the live ones.
                 quota = self._read(provider, None if profile == active_name else profile)
@@ -574,7 +580,11 @@ class Engine:
                 candidate.observed_at = float(obs) if isinstance(obs, (int, float)) else None
             rest = entry.get("cooldown_until") if isinstance(entry, dict) else None
             candidate.resting_until = float(rest) if isinstance(rest, (int, float)) else None
-            candidates.append(assess(candidate, threshold, now, stale_after=3 * interval + 60))
+            if remembered:
+                for window in candidate.windows:
+                    if isinstance(window[2], (int, float)) and window[2] <= now:
+                        window[0] = 0
+            candidates.append(assess(candidate, threshold, now, stale_after=None if remembered else 3 * interval + 60))
         if readings:
             self._store(readings)
 
@@ -671,6 +681,17 @@ def session_note(provider: str, running: object) -> str:
     hint = RESUME_HINT.get(provider)
     return (f"; {count} open session(s) finish their work on the old account, uninterrupted"
             + (f" ({hint})" if hint else ""))
+
+
+REASON_LIMIT = 120
+
+
+def short_reason(reason: str) -> str | None:
+    """A switch reason for .last-use.json: one line, at most REASON_LIMIT characters."""
+    text = " ".join(reason.split())
+    if len(text) > REASON_LIMIT:
+        text = text[: REASON_LIMIT - 1].rstrip() + "…"
+    return text or None
 
 
 def mode_text(settings: dict[str, object]) -> str:

@@ -185,7 +185,8 @@ def list_profiles(*, include_cswap: bool = True) -> list[dict[str, str]]:
 
 # `auth use` and `auth current`: which named sign-in is the provider's default.
 # Claude's default sign-in is switched with cswap; the others keep it elsewhere.
-SWITCHABLE = {"codex": ".codex", "grok": ".grok", "copilot": ".copilot"}
+# Antigravity keeps its one sign-in in the system keyring (agy_signin.py); its "home" is $HOME.
+SWITCHABLE = {"codex": ".codex", "grok": ".grok", "copilot": ".copilot", "agy": "."}
 AUTH_FILE = "auth.json"
 # Copilot CLI keeps its signed-in GitHub users in config.json (JSON with leading
 # // comments) and their tokens in the system keyring, keyed by host and login.
@@ -239,14 +240,28 @@ def _switchable(provider: str) -> str:
         raise ValueError("claude switches its default sign-in with cswap, not firstchair auth use")
     if provider not in SWITCHABLE:
         raise ValueError(
-            f"{provider} cannot switch its default sign-in; auth use supports codex, grok and copilot"
+            f"{provider} cannot switch its default sign-in; auth use supports codex, grok, copilot and agy"
         )
     return provider
 
 
 def auth_file(provider: str) -> str:
     """The file in a provider home that names its signed-in account."""
+    if provider == "agy":
+        from . import agy_signin
+
+        return agy_signin.FILE
     return COPILOT_CONFIG if provider == "copilot" else AUTH_FILE
+
+
+def _default_auth(provider: str, home: Path) -> tuple[bytes, int] | None:
+    """The default sign-in's contents and when it was read: Antigravity's from the keyring."""
+    if provider == "agy":
+        from . import agy_signin
+
+        data = agy_signin.read()
+        return None if data is None else (data, time.time_ns())
+    return _read_auth(home / auth_file(provider), follow=True)
 
 
 def split_jsonc(data: bytes) -> tuple[bytes, dict[str, object]]:
@@ -298,6 +313,12 @@ def _jwt_payload(token: object) -> dict[str, object]:
 
 def identify(provider: str, data: bytes) -> Identity | None:
     """The account a provider's auth.json belongs to, or None when it names none."""
+    if provider == "agy":
+        from . import agy_signin
+
+        found = agy_signin.email(data)
+        # Antigravity names its account only by the id token's email.
+        return None if found is None else Identity(frozenset(), frozenset({found.lower()}), found)
     try:
         payload = split_jsonc(data)[1] if provider == "copilot" else json.loads(data)
     except (ValueError, RecursionError, UnicodeError):
@@ -354,6 +375,15 @@ def _freshness(provider: str, data: bytes) -> float | None:
     issue time. A file's mtime only says when it was last written, which a
     copy or restore also changes.
     """
+    if provider == "agy":
+        from . import agy_signin
+
+        expiry = agy_signin.freshness(data)
+        if expiry is None:
+            return None
+        with contextlib.suppress(ValueError):
+            return datetime.datetime.fromisoformat(expiry).timestamp()
+        return None
     if provider != "codex":
         return None
     try:
@@ -806,8 +836,9 @@ def sync_signin(provider: str) -> dict[str, object]:
             profile = next((name for name, _, known in _profile_identities(provider) if known.matches(identity)), None)
         return {"provider": provider, "email": identity.email if identity else None, "profile": profile, "saved": []}
     with _use_lock(provider) as folder:
-        _recover_aside(provider, folder, home)
-        current = _read_auth(home / AUTH_FILE, follow=True)
+        if provider != "agy":
+            _recover_aside(provider, folder, home)
+        current = _default_auth(provider, home)
         identity = identify(provider, current[0]) if current else None
         if current is None or identity is None:
             return {"provider": provider, "email": None, "profile": None, "saved": []}
@@ -822,10 +853,12 @@ def sync_signin(provider: str) -> dict[str, object]:
 def current_signin(provider: str) -> dict[str, object]:
     provider = _switchable(provider)
     home = default_home(provider)
-    if (home / ".firstchair-outgoing.json").exists() or (home / ".firstchair-outgoing.json").is_symlink():
+    if provider != "agy" and (
+        (home / ".firstchair-outgoing.json").exists() or (home / ".firstchair-outgoing.json").is_symlink()
+    ):
         with _use_lock(provider) as folder:
             _recover_aside(provider, folder, home)
-    current = _read_auth(home / auth_file(provider), follow=True)
+    current = _default_auth(provider, home)
     identity = identify(provider, current[0]) if current else None
     known = _profile_identities(provider)
     profile = None
@@ -1053,6 +1086,128 @@ def _use_copilot(
     }
 
 
+def _use_agy(
+    target: str, save_current: str | None, *, strict: bool, source: str = "user", reason: str | None = None,
+) -> dict[str, object]:
+    """Make a named Antigravity sign-in the default: write its secret into the keyring.
+
+    The secret it replaces is saved back into the profile that holds its account
+    first (Antigravity refreshes it in place), or kept as a backup.
+    """
+    from . import agy_signin
+
+    provider = "agy"
+    home = default_home(provider)
+    with _use_lock(provider) as folder:
+        running = running_sessions(provider, home=home)
+        if running and strict:
+            raise SessionsRunning(provider, running)
+        callers = calling_sessions(provider, home=home)
+        target_path = profile_home(provider, target) / agy_signin.FILE
+        chosen = _read_auth(target_path, follow=False)
+        if chosen is None:
+            raise ValueError(f"profile {target} has no agy sign-in; sign in with agy, quit it, then run "
+                             f"firstchair auth add agy {target}")
+        target_identity = identify(provider, chosen[0])
+        if target_identity is None:
+            raise ValueError(f"profile {target} holds an agy sign-in Firstchair cannot read")
+        current = _default_auth(provider, home)
+        previous: dict[str, object] = {"profile": None, "email": None}
+        saved_back = already = False
+        install = True
+        if current is not None:
+            data, modified = current
+            identity = identify(provider, data)
+            previous["email"] = identity.email if identity else None
+            matches = [(name, path) for name, path, known in _profile_identities(provider)
+                       if identity is not None and known.matches(identity)]
+            if matches:
+                previous["profile"] = matches[0][0]
+                already = identity is not None and target_identity.matches(identity)
+                for name in _save_back(provider, matches, data, modified):
+                    saved_back = True
+                    if name == target:
+                        chosen = (data, modified)
+                install = chosen[0] != data
+            elif save_current is not None:
+                if (folder / save_current).exists() or (folder / save_current).is_symlink():
+                    raise ValueError(f"profile {save_current} already exists")
+                _write_private(profile_home(provider, save_current, create=True) / agy_signin.FILE, data)
+                previous["profile"] = save_current
+                saved_back = True
+            else:
+                who = (identity.email or "an unnamed account") if identity else "a sign-in Firstchair cannot read"
+                raise ValueError(f"the default agy sign-in is {who}, which no profile holds; "
+                                 "run firstchair auth add agy first, or pass --save-current NAME")
+            if install:
+                _keep_backup(folder, data)
+        if install:
+            agy_signin.write(chosen[0])
+        stale: list[dict[str, object]] | None = None
+        if running is not None:
+            stale = _stale_record(sorted({*running, *callers})) if install else []
+        record: dict[str, object] = {
+            "at": int(time.time()), "profile": target, "email": target_identity.email,
+            "previous": previous, "stale": stale, "source": source,
+        }
+        if reason:
+            record["reason"] = reason
+        _write_private(folder / ".last-use.json", json.dumps(record).encode())
+    return {
+        "provider": provider, "profile": target, "email": target_identity.email,
+        "previous": previous, "savedBack": saved_back, "already": already,
+        "runningPids": running, "callerPids": callers,
+    }
+
+
+def _name_for(email: str | None, taken: set[str]) -> str:
+    """A profile name from an account's email, like cswap: its local part, made unique."""
+    base = re.sub(r"[^a-z0-9_-]+", "-", (email or "account").split("@")[0].lower()).strip("-_") or "account"
+    base = base if base[0].isalnum() else f"a{base}"
+    base = base[:28]
+    name, number = base, 2
+    while name in taken:
+        name, number = f"{base}-{number}", number + 1
+    return name
+
+
+def add_signin(provider: str, name: str | None = None) -> dict[str, object]:
+    """Keep the account you just signed in with as a named profile, like `cswap add`.
+
+    Sign in with the provider's own CLI (codex login, grok login, copilot's /login,
+    or agy's first run), quit it, then add. An account a profile already holds is
+    not added twice: its fresh tokens are saved into that profile instead.
+    """
+    provider = _switchable(provider)
+    if name is not None and not PROFILE_NAME.fullmatch(name):
+        raise ValueError("profile names use 1–32 lowercase letters, digits, hyphens, or underscores")
+    home = default_home(provider)
+    synced = sync_signin(provider)
+    if synced["profile"] is not None:
+        if name is not None and name != synced["profile"]:
+            raise ValueError(f"{synced['email']} is already saved as {synced['profile']}")
+        return {"provider": provider, "profile": synced["profile"], "email": synced["email"],
+                "added": False, "refreshed": bool(synced["saved"])}
+    with _use_lock(provider) as folder:
+        current = _default_auth(provider, home)
+        identity = identify(provider, current[0]) if current else None
+        if current is None or identity is None:
+            hint = " ".join(LOGIN[provider])
+            return {"provider": provider, "profile": None, "email": None, "added": False,
+                    "signedIn": False, "hint": f"sign in with `{hint}`, quit it, then run firstchair auth add {provider}"}
+        taken = {item.name for item in folder.iterdir() if item.is_dir()}
+        chosen = name or _name_for(identity.email, taken)
+        if chosen in taken:
+            raise ValueError(f"profile {chosen} already exists and holds another account; pick another NAME")
+        data = current[0]
+        if provider == "copilot":
+            _, config = split_jsonc(data)
+            data = json.dumps({"lastLoggedInUser": config["lastLoggedInUser"],
+                               "loggedInUsers": [config["lastLoggedInUser"]]}, indent=2).encode()
+        _write_private(profile_home(provider, chosen, create=True) / auth_file(provider), data)
+    return {"provider": provider, "profile": chosen, "email": identity.email, "added": True}
+
+
 def use_signin(
     provider: str, target: str, save_current: str | None, *, strict: bool = False,
     source: str = "user", reason: str | None = None,
@@ -1068,6 +1223,8 @@ def use_signin(
         raise ValueError("profile names use 1–32 lowercase letters, digits, hyphens, or underscores")
     if provider == "copilot":
         return _use_copilot(target, save_current, strict=strict, source=source, reason=reason)
+    if provider == "agy":
+        return _use_agy(target, save_current, strict=strict, source=source, reason=reason)
     home = default_home(provider)
     with _use_lock(provider) as folder:
         running = running_sessions(provider, home=home)
@@ -1184,6 +1341,19 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     login.add_argument(
         "--device-auth", action="store_true", help="Use device-code sign-in over SSH (Codex, Grok and Copilot)",
     )
+    add = commands.add_parser(
+        "add", help="Save the account you just signed in with as a named account (like cswap add)",
+        description=(
+            "Like `cswap add` for Claude. Sign in with the provider's own CLI (codex login, grok login, "
+            "copilot then /login, or agy's first run), quit it, then run this. The signed-in account is "
+            "saved as a named profile (its email's name unless you give NAME), so `auth use`, the switch "
+            "engine and workers can use it. With no PROVIDER, every provider's current sign-in is added. "
+            "An account already saved just gets its fresh tokens."
+        ),
+    )
+    add.add_argument("provider", nargs="?", choices=sorted(SWITCHABLE))
+    add.add_argument("name", nargs="?")
+    add.add_argument("--json", action="store_true", help="Print JSON instead of a summary")
     check = commands.add_parser("check", help="Check a login without printing account information")
     check.add_argument("provider", choices=CHECK)
     check.add_argument("profile", nargs="?")
@@ -1198,11 +1368,11 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     clear = commands.add_parser("clear-cooldown", help="Let accounts in a cooldown be used again")
     clear.add_argument("account", nargs="*", help="PROVIDER or PROVIDER:PROFILE (default: all)")
     current = commands.add_parser(
-        "current", help="Show which account and profile the default Codex, Grok or Copilot sign-in is",
+        "current", help="Show which account and profile the default Codex, Grok, Copilot or Antigravity sign-in is",
     )
     current.add_argument("provider", choices=LOGIN)
     use = commands.add_parser(
-        "use", help="Make a named Codex, Grok or Copilot sign-in the default one",
+        "use", help="Make a named Codex, Grok, Copilot or Antigravity sign-in the default one",
         description=(
             "Copy a named sign-in into the provider's default home ($CODEX_HOME or ~/.codex, "
             "$GROK_HOME or ~/.grok). The sign-in it replaces is saved back into its own profile "
@@ -1309,10 +1479,44 @@ def _watch(args: argparse.Namespace) -> int:
     return switcher.run(once=args.once, emit=emit)
 
 
+def _add(args: argparse.Namespace) -> int:
+    if args.name and not args.provider:
+        raise ValueError("give a PROVIDER with a NAME")
+    providers = [args.provider] if args.provider else sorted(SWITCHABLE)
+    results: list[dict[str, object]] = []
+    for provider in providers:
+        try:
+            results.append(add_signin(provider, args.name))
+        except (ValueError, OSError) as error:
+            if args.provider:
+                raise
+            results.append({"provider": provider, "error": str(error)})
+    if args.json:
+        print(json.dumps({"results": results}, indent=2))
+    else:
+        for item in results:
+            who = item.get("email") or ""
+            if item.get("error"):
+                line = f"skipped: {item['error']}"
+            elif item.get("added"):
+                line = f"added {who} as {item['profile']}"
+            elif item.get("profile"):
+                line = f"{who} is already saved as {item['profile']}" + (" (tokens refreshed)" if item.get("refreshed") else "")
+            else:
+                line = f"not signed in: {item.get('hint')}"
+            print(f"{item['provider']:8} {line}")
+        if any(item.get("added") for item in results):
+            print("\nSwitch with `firstchair auth use PROVIDER NAME`, or let the engine do it: "
+                  "`firstchair auth watch` (fchair, key u).")
+    return 0 if args.provider is None or not results[0].get("error") else 1
+
+
 def execute(args: argparse.Namespace) -> int:
     try:
         if args.auth_command == "watch":
             return _watch(args)
+        if args.auth_command == "add":
+            return _add(args)
         if args.auth_command == "list":
             print(json.dumps({"profiles": list_profiles()}, indent=2))
             return 0
