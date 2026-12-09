@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0a9
+
 - Copilot Fusion, GitHub's server-side multi-model router, for Copilot
   workers and score parts: `--model fusion`, `--model fusion:high` or
   `--fusion-tier standard|high|max` (`"model": "fusion:max"` in a score).
