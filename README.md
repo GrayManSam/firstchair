@@ -18,7 +18,7 @@ sign-in. There's no new service and no API keys.
 
 ![The fchair console: providers, a running score with its parts, a worker and account usage](docs/assets/console.svg)
 
-> Alpha software (`0.1.0a8`). Commands and file formats can change before 1.0.
+> Alpha software (`0.1.0a9`). Commands and file formats can change before 1.0.
 > The [roadmap](ROADMAP.md#where-firstchair-is-now) shows what's done and what's next.
 
 ## Contents
