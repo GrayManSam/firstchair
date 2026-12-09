@@ -4,6 +4,9 @@ _TRANSIENT_CODES = frozenset({
     "rate_limited",
     "provider_unavailable",
     "provider_timeout",
+    # The CLI stopped to ask the user something (consent.py). Another provider
+    # or account can take the stage while the user answers it.
+    "consent_required",
 })
 
 

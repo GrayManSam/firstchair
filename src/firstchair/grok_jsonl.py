@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from . import consent
 from .provider import ProviderError
 from .strict_json import load_json
 from .usage import Reply, parse_usage
@@ -27,6 +28,8 @@ def grok_failure(output: bytes) -> str:
         except (ValueError, RecursionError):
             continue
         message = event.get("message") if isinstance(event, dict) and event.get("type") == "error" else None
+        if isinstance(message, str) and consent.detect(message):
+            return consent.CODE
         if isinstance(message, str) and message.lower().startswith(NOT_SIGNED_IN):
             return "authorization_failed"
     return "provider_exit"

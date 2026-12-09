@@ -393,7 +393,7 @@ def _forget_grok_session(env: dict[str, str], folder: str) -> None:
 
 def read_grok_quota(executable: str, env: dict[str, str], *, timeout: float = 45.0) -> Quota:
     """Open Grok's interactive session in a pseudo-terminal, ask /usage, and close it."""
-    from .tty_probe import ProbeError, ask
+    from .tty_probe import ConsentRequired, ProbeError, ask
 
     try:
         screen = ask(
@@ -406,6 +406,8 @@ def read_grok_quota(executable: str, env: dict[str, str], *, timeout: float = 45
             respond=((_GROK_TRUST, (b"y",)),),
             after=lambda folder: _forget_grok_session(env, folder),
         )
+    except ConsentRequired:
+        raise
     except ProbeError:
         raise ValueError("invalid quota") from None
     return parse_grok_usage(screen, time.time())
@@ -502,7 +504,7 @@ def read_claude_tui_quota(executable: str, env: dict[str, str], *, timeout: floa
     (``--setting-sources ""``, an empty strict MCP config). It runs in one fixed
     empty folder, and accepts the trust prompt for that folder the first time.
     """
-    from .tty_probe import ProbeError, ask
+    from .tty_probe import ConsentRequired, ProbeError, ask
 
     def answered(text: str) -> bool:
         try:
@@ -519,6 +521,8 @@ def read_claude_tui_quota(executable: str, env: dict[str, str], *, timeout: floa
             cwd=claude_probe_folder(),
             respond=(("trust this folder", (b"\x1b[B", b"\r")),),
         )
+    except ConsentRequired:
+        raise
     except ProbeError:
         raise ValueError("invalid quota") from None
     return parse_claude_usage(screen, time.time())
@@ -630,7 +634,7 @@ def read_copilot_tui_quota(executable: str, env: dict[str, str], *, timeout: flo
     Built-in MCP servers are off. It runs in one fixed empty folder and trusts
     that folder for the session when asked.
     """
-    from .tty_probe import ProbeError, ask
+    from .tty_probe import ConsentRequired, ProbeError, ask
 
     def answered(text: str) -> bool:
         return "% used" in text and "Plan" in text
@@ -645,6 +649,8 @@ def read_copilot_tui_quota(executable: str, env: dict[str, str], *, timeout: flo
             respond=(("trust the files in this folder", (b"\r",)),),
             after=lambda folder: _forget_copilot_probe_sessions(env, folder),
         )
+    except ConsentRequired:
+        raise
     except ProbeError:
         raise ValueError("invalid quota") from None
     return parse_copilot_usage(screen, time.time())
@@ -652,7 +658,7 @@ def read_copilot_tui_quota(executable: str, env: dict[str, str], *, timeout: flo
 
 def read_agy_tui_quota(executable: str, env: dict[str, str], *, timeout: float = 45.0) -> Quota:
     """Open Antigravity's session in a pseudo-terminal, ask /usage, and close it. No prompt is sent."""
-    from .tty_probe import ProbeError, ask
+    from .tty_probe import ConsentRequired, ProbeError, ask
 
     try:
         screen = ask(
@@ -662,13 +668,37 @@ def read_agy_tui_quota(executable: str, env: dict[str, str], *, timeout: float =
             timeout=timeout,
             cwd=probe_folder(AGY_PROBE_FOLDER),
         )
+    except ConsentRequired:
+        raise
     except ProbeError:
         raise ValueError("invalid quota") from None
     return parse_agy_usage(screen, time.time())
 
 
+# Why the last read of an account failed, when the reason is one the person must act on.
+# Keyed by (provider, profile); cleared by the next good read.
+PROBLEMS: dict[tuple[str, str | None], str] = {}
+
+
+def last_problem(provider: str, profile: str | None) -> str | None:
+    return PROBLEMS.get((provider, profile))
+
+
 def read_quota(provider: str, profile: str | None, *, timeout: float = 15.0) -> Quota | None:
     """The account's real usage, or None when this provider cannot be asked."""
+    from .tty_probe import ConsentRequired
+
+    try:
+        reading = _read_quota(provider, profile, timeout=timeout)
+    except ConsentRequired:
+        PROBLEMS[(provider, profile)] = "consent_required"
+        return None
+    if reading is not None:
+        PROBLEMS.pop((provider, profile), None)
+    return reading
+
+
+def _read_quota(provider: str, profile: str | None, *, timeout: float = 15.0) -> Quota | None:
     from . import cswap
 
     if cswap.is_cswap_profile(provider, profile):

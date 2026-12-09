@@ -20,6 +20,8 @@ import tempfile
 import time
 from collections.abc import Callable, Sequence
 
+from . import consent
+
 READ_LIMIT = 2 * 1024 * 1024
 ROWS, COLUMNS = 40, 120
 
@@ -65,6 +67,11 @@ def answer_queries(chunk: bytes) -> bytes:
 
 class ProbeError(Exception):
     """The CLI never took input or never drew the answer."""
+
+
+class ConsentRequired(ProbeError):
+    """The CLI stopped to ask the person something (consent.py). The probe never answers it."""
+
 
 
 def ask(
@@ -146,6 +153,10 @@ def ask(
                             os.write(fd, key)
                             time.sleep(0.4)
                         return False
+                # A consent question (consent.py) is the person's to answer: stop now
+                # instead of waiting out the timeout, and never answer it.
+                if consent.detect(screen):
+                    raise ConsentRequired(consent.detect(screen) or "")
                 return time.monotonic() - last >= quiet and ready(screen)
 
             started = pump(startup_done)
@@ -155,7 +166,13 @@ def ask(
             os.write(fd, command.encode())
             time.sleep(0.4)
             os.write(fd, b"\r")
-            if not pump(lambda: answered(screen_text(output[mark:]))):
+            def answer_done() -> bool:
+                screen = screen_text(output[mark:])
+                if consent.detect(screen):
+                    raise ConsentRequired(consent.detect(screen) or "")
+                return answered(screen)
+
+            if not pump(answer_done):
                 raise ProbeError("no answer to " + command)
             settle = time.monotonic() + 0.6  # The rest of the panel.
             pump(lambda: time.monotonic() > settle)

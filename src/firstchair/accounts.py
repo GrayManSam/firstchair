@@ -141,6 +141,10 @@ def claude_failure(stdout: str) -> str:
         return "provider_exit"
     if not isinstance(data, dict) or data.get("type") != "result" or data.get("is_error") is not True:
         return "provider_exit"
+    from . import consent
+
+    if consent.detect(str(data.get("result") or "")):
+        return consent.CODE
     status = data.get("api_error_status")
     if status == 429:
         return "rate_limited"

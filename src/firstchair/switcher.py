@@ -275,6 +275,7 @@ class Candidate:
     weight: int = 1
     score: float | None = None
     flag: str | None = None  # Why it can't take over, or None when ready.
+    problem: str | None = None  # consent_required when its CLI stopped to ask the person something.
 
     @property
     def ready(self) -> bool:
@@ -317,7 +318,10 @@ def assess(candidate: Candidate, threshold: int, now: float, stale_after: float 
     candidate.score = score(candidate.windows, candidate.weight, now)
     old = (stale_after is not None and candidate.observed_at is not None
            and now - candidate.observed_at > stale_after)
-    if candidate.resting_until and candidate.resting_until > now:
+    if candidate.problem == "consent_required":
+        # Its CLI is waiting on a question only the person may answer (consent.py).
+        candidate.flag = "needs consent"
+    elif candidate.resting_until and candidate.resting_until > now:
         candidate.flag = "resting"
     elif candidate.allowed is False:
         candidate.flag = "refused"
@@ -361,7 +365,7 @@ def decide(
         last_switch is not None and last_switch.get("from") == active.profile
         and now - float(last_switch.get("at", 0)) < dwell  # type: ignore[arg-type]
     )
-    if not active.ready and active.flag not in ("no reading", "stale reading"):
+    if not active.ready and active.flag not in ("no reading", "stale reading", "needs consent"):
         if best is None:
             return Decision("none", None, f"active {active.flag}, and no other account is ready")
         if recent:
@@ -377,6 +381,10 @@ def decide(
             return Decision("hold", best.profile, f"active {active.flag}; holding {int(dwell - since)}s more "
                             "before switching again")
         return Decision("switch", best.profile, f"active {active.flag}")
+    if active.flag == "needs consent":
+        # The person's own terminal can answer it; switching away would only move the question.
+        return Decision("none", None, "the active account's CLI is asking for your consent; open it in "
+                        "a terminal and answer it. Firstchair never answers for you")
     if active.flag in ("no reading", "stale reading"):
         return Decision("none", None, f"{active.flag} for the active account; its sign-in may need "
                         "firstchair auth login" if active.flag == "stale reading" else "no reading for the active account yet")
@@ -436,6 +444,7 @@ class Engine:
         self.timeline: dict[str, list[list[object]]] = timeline if isinstance(timeline, dict) else {}
         self.providers: dict[str, dict[str, object]] = {}
         self.attempted: dict[str, float] = {}
+        self.problems: dict[str, str] = {}
         self.activity_reader: object = None
 
     # Outside calls, each in one place.
@@ -468,6 +477,13 @@ class Engine:
         from .quota import read_quota
 
         return read_quota(provider, profile)
+
+    def _problem(self, provider: str, profile: str | None) -> str | None:
+        if self.reader is not None:
+            return None
+        from .quota import last_problem
+
+        return last_problem(provider, profile)
 
     def _ledger(self) -> dict[str, dict[str, object]]:
         from .rotation import ledger_path, read_ledger
@@ -542,7 +558,13 @@ class Engine:
                 if quota is not None:
                     readings[key] = quota
                     saved = quota.as_record()  # type: ignore[attr-defined]
+                    self.problems.pop(key, None)
+                else:
+                    problem = self._problem(provider, None if profile == active_name else profile)
+                    if problem:
+                        self.problems[key] = problem
             candidate = Candidate(profile, weight=int(weights.get(f"{provider}:{profile}", 1)))
+            candidate.problem = self.problems.get(key)
             if isinstance(saved, dict):
                 windows = saved.get("windows")
                 if isinstance(windows, list):
