@@ -476,3 +476,50 @@ def test_provider(provider: str) -> tuple[str, str]:
     if reply.usage.provenance == "measured" and reply.usage.input_tokens is not None:
         tokens = f" · {reply.usage.input_tokens + (reply.usage.output_tokens or 0):,} tokens"
     return "ok", f"answered in {elapsed:.0f}s{tokens}"
+
+
+# -- the auto-switch engine ------------------------------------------------------------
+
+
+def switch_view() -> dict[str, object]:
+    """What the Switch screen shows. Reads the engine's files only; never probes a provider."""
+    from .. import switcher
+
+    try:
+        directory = switcher.switch_dir()
+    except (OSError, ValueError) as error:
+        raise ControlError(f"cannot open the switch engine's folder: {error}") from None
+    return {
+        "state": switcher.read_state(directory),
+        "settings": switcher.load_settings(directory),
+        "pid": switcher.engine_pid(directory),
+        "events": switcher.read_events(directory, limit=300),
+    }
+
+
+def switch_setting(key: str, value: object) -> dict[str, object]:
+    from .. import switcher
+
+    try:
+        return switcher.save_settings({key: value})
+    except (OSError, ValueError) as error:
+        raise ControlError(str(error)) from None
+
+
+def switch_engine(start: bool) -> int | None:
+    """Start the engine in the background, or stop it. Returns the PID it acted on."""
+    from .. import switcher
+
+    try:
+        return switcher.start_background() if start else switcher.stop_engine()
+    except (OSError, ValueError) as error:
+        raise ControlError(str(error)) from None
+
+
+def switch_poke() -> None:
+    from .. import switcher
+
+    try:
+        switcher.poke()
+    except OSError as error:
+        raise ControlError(str(error)) from None

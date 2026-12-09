@@ -181,11 +181,16 @@ def list_profiles(*, include_cswap: bool = True) -> list[dict[str, str]]:
 
 # `auth use` and `auth current`: which named sign-in is the provider's default.
 # Claude's default sign-in is switched with cswap; the others keep it elsewhere.
-SWITCHABLE = {"codex": ".codex", "grok": ".grok"}
+SWITCHABLE = {"codex": ".codex", "grok": ".grok", "copilot": ".copilot"}
 AUTH_FILE = "auth.json"
+# Copilot CLI keeps its signed-in GitHub users in config.json (JSON with leading
+# // comments) and their tokens in the system keyring, keyed by host and login.
+# Its default sign-in is the config's lastLoggedInUser, so a switch changes that
+# one entry and keeps everything else in the file.
+COPILOT_CONFIG = "config.json"
 MAX_AUTH_BYTES = 1 << 20
 SESSION_NOTE = (
-    "A Codex or Grok session already running on the default sign-in keeps its old account "
+    "A Codex, Grok or Copilot session already running on the default sign-in keeps its old account "
     "in memory and may write its tokens back when it refreshes. Start new sessions after a switch."
 )
 STALE_NOTE = (
@@ -229,8 +234,39 @@ def _switchable(provider: str) -> str:
     if provider == "claude":
         raise ValueError("claude switches its default sign-in with cswap, not firstchair auth use")
     if provider not in SWITCHABLE:
-        raise ValueError(f"{provider} cannot switch its default sign-in; auth use supports codex and grok")
+        raise ValueError(
+            f"{provider} cannot switch its default sign-in; auth use supports codex, grok and copilot"
+        )
     return provider
+
+
+def auth_file(provider: str) -> str:
+    """The file in a provider home that names its signed-in account."""
+    return COPILOT_CONFIG if provider == "copilot" else AUTH_FILE
+
+
+def split_jsonc(data: bytes) -> tuple[bytes, dict[str, object]]:
+    """Copilot's config.json: its leading // comment lines, and the JSON object after them."""
+    text = data.decode("utf-8")
+    lines = text.splitlines(keepends=True)
+    header: list[str] = []
+    while lines and (lines[0].lstrip().startswith("//") or not lines[0].strip()):
+        header.append(lines.pop(0))
+    body = "".join(lines).strip()
+    payload = json.loads(body) if body else {}
+    if not isinstance(payload, dict):
+        raise ValueError("Copilot's config.json must hold a JSON object")
+    return "".join(header).encode("utf-8"), payload
+
+
+def _copilot_user(payload: dict[str, object]) -> dict[str, str] | None:
+    user = payload.get("lastLoggedInUser")
+    if not isinstance(user, dict):
+        return None
+    host, login = user.get("host"), user.get("login")
+    if not (isinstance(host, str) and host and isinstance(login, str) and login):
+        return None
+    return {key: value for key, value in user.items() if isinstance(value, str)}
 
 
 def default_home(provider: str) -> Path:
@@ -259,14 +295,21 @@ def _jwt_payload(token: object) -> dict[str, object]:
 def identify(provider: str, data: bytes) -> Identity | None:
     """The account a provider's auth.json belongs to, or None when it names none."""
     try:
-        payload = json.loads(data)
-    except (ValueError, RecursionError):
+        payload = split_jsonc(data)[1] if provider == "copilot" else json.loads(data)
+    except (ValueError, RecursionError, UnicodeError):
         return None
     if not isinstance(payload, dict):
         return None
     ids: list[str] = []
     emails: list[str] = []
     workspace: str | None = None
+    if provider == "copilot":
+        user = _copilot_user(payload)
+        if user is None:
+            return None
+        # A GitHub login is unique per host; it is all Copilot names an account by.
+        name = f"{user['host'].rstrip('/')}/{user['login']}".lower()
+        return Identity(frozenset({f"user_id:{name}"}), frozenset(), user["login"])
     if provider == "codex":
         tokens = payload.get("tokens")
         if isinstance(tokens, dict):
@@ -369,7 +412,55 @@ def _use_lock(provider: str) -> Generator[Path]:
     handle = os.open(folder / ".use.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(handle, fcntl.LOCK_EX)
-        yield folder
+        with _refresh_lock(provider):
+            yield folder
+    finally:
+        os.close(handle)
+
+
+# The lock each CLI takes around its own token refresh, in its default home.
+# Grok Build takes a blocking flock on auth.json.lock (it logs "auth lock:
+# acquired via blocking flock") and hot-reloads auth.json on its next API call.
+# Codex keeps auth.json.lock beside auth.json. Holding the CLI's lock while a
+# switch runs means a running session's refresh can't land in the middle of it
+# and write the old account back: it waits, then re-reads the file it finds.
+REFRESH_LOCK = {"grok": "auth.json.lock", "codex": "auth.json.lock"}
+REFRESH_LOCK_WAIT_S = 10.0
+
+
+@contextlib.contextmanager
+def _refresh_lock(provider: str) -> Generator[None]:
+    import fcntl
+
+    name = REFRESH_LOCK.get(provider)
+    try:
+        home = default_home(provider) if name else None
+    except ValueError:
+        home = None
+    if name is None or home is None or not home.is_dir():
+        yield
+        return
+    path = home / name
+    try:
+        # Opened, never replaced or truncated: the CLI keeps its holder PID in it.
+        handle = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        yield  # Can't open it (a link, permissions): switch as before, unguarded.
+        return
+    try:
+        deadline = time.monotonic() + REFRESH_LOCK_WAIT_S
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise ValueError(
+                        f"a {provider} session has held {path} for over {int(REFRESH_LOCK_WAIT_S)}s "
+                        "while refreshing its sign-in; try the switch again shortly"
+                    ) from None
+                time.sleep(0.1)
+        yield
     finally:
         os.close(handle)
 
@@ -399,8 +490,11 @@ def _is_provider_command(provider: str, argv: list[str], executable: str) -> boo
         or "/.grok/bin/" in argv[0]
     ):
         return True
-    if provider == "codex" and any(name.startswith("node") for name in names):
+    if provider in {"codex", "copilot"} and any(name.startswith("node") for name in names):
         script = next((argument for argument in argv[1:] if not argument.startswith("-")), "")
+        if provider == "copilot":
+            # npm's @github/copilot runs as node .../@github/copilot/npm-loader.js (or index.js).
+            return "/@github/copilot/" in script or script.endswith("/copilot")
         return script.endswith(("/codex", "/codex.js"))
     return False
 
@@ -626,7 +720,7 @@ def _profile_identities(provider: str) -> list[tuple[str, Path, Identity]]:
     for item in list_profiles(include_cswap=False):
         if item["provider"] != provider:
             continue
-        path = profile_home(provider, item["profile"]) / AUTH_FILE
+        path = profile_home(provider, item["profile"]) / auth_file(provider)
         with contextlib.suppress(ValueError, OSError):
             current = _read_auth(path, follow=False)
             identity = identify(provider, current[0]) if current else None
@@ -699,6 +793,14 @@ def sync_signin(provider: str) -> dict[str, object]:
     """
     provider = _switchable(provider)
     home = default_home(provider)
+    if provider == "copilot":
+        # Copilot's tokens live in the system keyring, not in a file to save back.
+        current = _read_auth(home / COPILOT_CONFIG, follow=True)
+        identity = identify(provider, current[0]) if current else None
+        profile = None
+        if identity is not None:
+            profile = next((name for name, _, known in _profile_identities(provider) if known.matches(identity)), None)
+        return {"provider": provider, "email": identity.email if identity else None, "profile": profile, "saved": []}
     with _use_lock(provider) as folder:
         _recover_aside(provider, folder, home)
         current = _read_auth(home / AUTH_FILE, follow=True)
@@ -719,7 +821,7 @@ def current_signin(provider: str) -> dict[str, object]:
     if (home / ".firstchair-outgoing.json").exists() or (home / ".firstchair-outgoing.json").is_symlink():
         with _use_lock(provider) as folder:
             _recover_aside(provider, folder, home)
-    current = _read_auth(home / AUTH_FILE, follow=True)
+    current = _read_auth(home / auth_file(provider), follow=True)
     identity = identify(provider, current[0]) if current else None
     known = _profile_identities(provider)
     profile = None
@@ -850,12 +952,118 @@ def _install(provider: str, folder: Path, data: bytes, default_path: Path, aside
     raise AssertionError("unreachable")
 
 
+def _use_copilot(
+    target: str, save_current: str | None, *, strict: bool, source: str = "user", reason: str | None = None,
+) -> dict[str, object]:
+    """Make a named Copilot sign-in the default: point lastLoggedInUser at its GitHub user.
+
+    The token stays in the keyring where Copilot keeps it. Every other entry
+    of the default config.json is kept, and its signed-in users only grow.
+    """
+    provider = "copilot"
+    home = default_home(provider)
+    with _use_lock(provider) as folder:
+        running = running_sessions(provider, home=home)
+        if running and strict:
+            raise SessionsRunning(provider, running)
+        callers = calling_sessions(provider, home=home)
+        chosen = _read_auth(profile_home(provider, target) / COPILOT_CONFIG, follow=False)
+        if chosen is None:
+            raise ValueError(f"profile {target} has no copilot sign-in; run firstchair auth login copilot {target}")
+        try:
+            _, target_config = split_jsonc(chosen[0])
+        except (ValueError, UnicodeError, RecursionError):
+            raise ValueError(f"profile {target} holds a copilot config Firstchair cannot read") from None
+        user = _copilot_user(target_config)
+        target_identity = identify(provider, chosen[0])
+        if user is None or target_identity is None:
+            raise ValueError(f"profile {target} has no signed-in copilot user; run firstchair auth login copilot {target}")
+        default_path = home / COPILOT_CONFIG
+        if default_path.is_symlink():
+            raise ValueError(f"{default_path} is a symbolic link; make it a regular file first")
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        current = _read_auth(default_path, follow=False)
+        header, config = b"", {}
+        if current is not None:
+            try:
+                header, config = split_jsonc(current[0])
+            except (ValueError, UnicodeError, RecursionError):
+                raise ValueError(f"{default_path} is not a config Firstchair can read; it was left as it is") from None
+        previous: dict[str, object] = {"profile": None, "email": None}
+        identity = identify(provider, current[0]) if current else None
+        if identity is not None:
+            previous["email"] = identity.email
+            previous["profile"] = next(
+                (name for name, _, known in _profile_identities(provider) if known.matches(identity)), None,
+            )
+            if previous["profile"] is None and save_current is not None:
+                if (folder / save_current).exists() or (folder / save_current).is_symlink():
+                    raise ValueError(f"profile {save_current} already exists")
+                kept = {"lastLoggedInUser": config["lastLoggedInUser"], "loggedInUsers": [config["lastLoggedInUser"]]}
+                _write_private(
+                    profile_home(provider, save_current, create=True) / COPILOT_CONFIG,
+                    json.dumps(kept, indent=2).encode(),
+                )
+                previous["profile"] = save_current
+            elif previous["profile"] is None:
+                raise ValueError(
+                    f"the default copilot sign-in is {identity.email}, which no profile holds; "
+                    "pass --save-current NAME to keep it as a profile first"
+                )
+        already = identity is not None and identity.matches(target_identity)
+        install = not already
+        if install:
+            users = config.get("loggedInUsers")
+            users = [item for item in users if isinstance(item, dict)] if isinstance(users, list) else []
+
+            def same(item: dict[str, object]) -> bool:
+                return (str(item.get("host", "")).rstrip("/").lower() == user["host"].rstrip("/").lower()
+                        and str(item.get("login", "")).lower() == user["login"].lower())
+
+            if not any(same(item) for item in users):
+                users.append(dict(user))
+            config["loggedInUsers"] = users
+            config["lastLoggedInUser"] = dict(user)
+            # A token Copilot had to keep in the file (no keyring) moves with its user.
+            for key, value in target_config.items():
+                if "token" in key.lower() and isinstance(value, dict):
+                    merged = config.get(key) if isinstance(config.get(key), dict) else {}
+                    config[key] = {**merged, **value}  # type: ignore[dict-item]
+            if current is not None:
+                _keep_backup(folder, current[0])
+            _write_private(default_path, header + json.dumps(config, indent=2).encode() + b"\n")
+        stale: list[dict[str, object]] | None = None
+        if running is not None:
+            stale = _stale_record(sorted({*running, *callers})) if install else []
+        record: dict[str, object] = {
+            "at": int(time.time()), "profile": target, "email": target_identity.email,
+            "previous": previous, "stale": stale, "source": source,
+        }
+        if reason:
+            record["reason"] = reason
+        _write_private(folder / ".last-use.json", json.dumps(record).encode())
+    return {
+        "provider": provider, "profile": target, "email": target_identity.email,
+        "previous": previous, "savedBack": False, "already": already,
+        "runningPids": running, "callerPids": callers,
+    }
+
+
 def use_signin(
     provider: str, target: str, save_current: str | None, *, strict: bool = False,
+    source: str = "user", reason: str | None = None,
 ) -> dict[str, object]:
+    """Make a named sign-in the provider's default.
+
+    source is "user" for a switch someone asked for and "auto" for the switch
+    engine's; reason says why. Both go into .last-use.json, which Lockstep
+    reads to tell a switch from a stale session writing its old login back.
+    """
     provider = _switchable(provider)
     if save_current is not None and not PROFILE_NAME.fullmatch(save_current):
         raise ValueError("profile names use 1–32 lowercase letters, digits, hyphens, or underscores")
+    if provider == "copilot":
+        return _use_copilot(target, save_current, strict=strict, source=source, reason=reason)
     home = default_home(provider)
     with _use_lock(provider) as folder:
         running = running_sessions(provider, home=home)
@@ -950,10 +1158,12 @@ def use_signin(
         stale: list[dict[str, object]] | None = None
         if running is not None:
             stale = _stale_record(sorted({*running, *callers})) if install else []
-        record = {
+        record: dict[str, object] = {
             "at": int(time.time()), "profile": target, "email": target_identity.email,
-            "previous": previous, "stale": stale,
+            "previous": previous, "stale": stale, "source": source,
         }
+        if reason:
+            record["reason"] = reason
         _write_private(folder / ".last-use.json", json.dumps(record).encode())
     return {
         "provider": provider, "profile": target, "email": target_identity.email,
@@ -984,15 +1194,17 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     clear = commands.add_parser("clear-cooldown", help="Let accounts in a cooldown be used again")
     clear.add_argument("account", nargs="*", help="PROVIDER or PROVIDER:PROFILE (default: all)")
     current = commands.add_parser(
-        "current", help="Show which account and profile the default Codex or Grok sign-in is",
+        "current", help="Show which account and profile the default Codex, Grok or Copilot sign-in is",
     )
     current.add_argument("provider", choices=LOGIN)
     use = commands.add_parser(
-        "use", help="Make a named Codex or Grok sign-in the default one",
+        "use", help="Make a named Codex, Grok or Copilot sign-in the default one",
         description=(
             "Copy a named sign-in into the provider's default home ($CODEX_HOME or ~/.codex, "
             "$GROK_HOME or ~/.grok). The sign-in it replaces is saved back into its own profile "
-            "first, so a refreshed token is kept. A Codex or Grok session already running on the "
+            "first, so a refreshed token is kept. For Copilot ($COPILOT_HOME or ~/.copilot) only "
+            "config.json's lastLoggedInUser changes; the token stays in the system keyring. "
+            "A session already running on the "
             "default home keeps its old account in memory until restarted, and may write its tokens "
             "back when it refreshes, undoing the switch. auth use names those sessions and records "
             "them; `auth current` reports a revert while one of them still runs, and running auth "
@@ -1007,16 +1219,96 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     )
     use.add_argument(
         "--strict", action="store_true",
-        help="Refuse while a Codex or Grok session runs on the default sign-in",
+        help="Refuse while a Codex, Grok or Copilot session runs on the default sign-in",
     )
     sync = commands.add_parser(
         "sync", help="Save the default Codex or Grok sign-in's current tokens into its profile",
     )
     sync.add_argument("provider", choices=LOGIN)
+    watch = commands.add_parser(
+        "watch", help="Auto-switch the default Codex, Grok and Copilot sign-in on real usage (like cswap)",
+        description=(
+            "Run the switch engine: every poll, read each provider's default sign-in and the real usage "
+            "of its named sign-ins, score them and switch with auth use when the active one crosses the "
+            "threshold (or, with the balance strategy, when another scores higher by the margin). It "
+            "starts in dry-run and only logs what it would do; --live lets it switch. Settings given here "
+            "are saved and picked up by a running engine. Watch it live in fchair (key u)."
+        ),
+    )
+    mode = watch.add_mutually_exclusive_group()
+    mode.add_argument("--live", action="store_true", help="Switch accounts (saved)")
+    mode.add_argument("--dry-run", action="store_true", help="Only log what it would do (saved; the default)")
+    watch.add_argument("--threshold", type=int, metavar="PCT", help="Switch at this percent used (saved; default 70)")
+    watch.add_argument("--strategy", choices=("balance", "threshold"), help="balance also moves to a better-scoring account")
+    watch.add_argument("--margin", type=int, metavar="PCT", help="How much higher a score must be to move (default 25)")
+    watch.add_argument("--dwell", type=int, metavar="SECONDS", help="Least time between balance moves (default 300)")
+    watch.add_argument("--poll", type=int, metavar="SECONDS", help="Seconds between polls (15-3600; default 60)")
+    watch.add_argument("--provider", action="append", choices=("codex", "grok", "copilot"),
+                       help="Watch only these providers (saved; repeatable)")
+    watch.add_argument("--weight", action="append", metavar="PROVIDER:PROFILE=N",
+                       help="Multiply an account's score by N (0 never moves to it; saved)")
+    action = watch.add_mutually_exclusive_group()
+    action.add_argument("--once", action="store_true", help="Poll once and exit")
+    action.add_argument("--status", action="store_true", help="Print the engine's latest state as JSON and exit")
+    action.add_argument("--start", action="store_true", help="Start the engine in the background and exit")
+    action.add_argument("--stop", action="store_true", help="Stop the running engine")
+    action.add_argument("--service", action="store_true",
+                        help="Print a systemd user unit that keeps the engine running")
+    watch.add_argument("--quiet", action="store_true", help="Don't print the log (it still goes to events.jsonl)")
+
+
+def _watch(args: argparse.Namespace) -> int:
+    from . import switcher
+
+    changes: dict[str, object] = {}
+    if args.live or args.dry_run:
+        changes["live"] = bool(args.live)
+    for key, value in (("threshold", args.threshold), ("strategy", args.strategy), ("margin", args.margin),
+                       ("dwell_seconds", args.dwell), ("poll_seconds", args.poll)):
+        if value is not None:
+            changes[key] = value
+    if args.provider:
+        changes["providers"] = [p for p in switcher.PROVIDERS if p in args.provider]
+    if args.weight:
+        weights = dict(switcher.load_settings()["weights"])  # type: ignore[call-overload]
+        for item in args.weight:
+            name, equals, number = item.partition("=")
+            provider, colon, profile = name.partition(":")
+            if not (equals and colon and provider in switcher.PROVIDERS and PROFILE_NAME.fullmatch(profile)
+                    and number.isdigit()):
+                raise ValueError(f"--weight takes PROVIDER:PROFILE=N, not {item}")
+            weights[name] = int(number)
+        changes["weights"] = weights
+    if changes:
+        settings = switcher.save_settings(changes)
+        print(f"saved: {switcher.mode_text(settings)}", file=sys.stderr)
+    if args.status:
+        state = switcher.read_state()
+        print(json.dumps({"running": switcher.engine_pid(), "settings": switcher.load_settings(),
+                          "providers": state.get("providers", {}), "at": state.get("at")}, indent=2))
+        return 0
+    if args.stop:
+        pid = switcher.stop_engine()
+        print(json.dumps({"stopped": pid}))
+        return 0
+    if args.start:
+        pid = switcher.start_background()
+        print(json.dumps({"started": pid}))
+        return 0
+    if args.service:
+        print(switcher.service_text(), end="")
+        print("# Save as ~/.config/systemd/user/firstchair-watch.service, then:\n"
+              "#   systemctl --user daemon-reload && systemctl --user enable --now firstchair-watch",
+              file=sys.stderr)
+        return 0
+    emit = None if args.quiet else (lambda line: print(line, flush=True))
+    return switcher.run(once=args.once, emit=emit)
 
 
 def execute(args: argparse.Namespace) -> int:
     try:
+        if args.auth_command == "watch":
+            return _watch(args)
         if args.auth_command == "list":
             print(json.dumps({"profiles": list_profiles()}, indent=2))
             return 0
