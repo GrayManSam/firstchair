@@ -71,6 +71,18 @@ for the length of the switch, waiting up to 10 seconds for a refresh in
 progress. That closes the one real race: a refresh that read the old
 account, refreshed it over the network and saved it after the switch.
 
+## Consent questions
+
+Claude Code 2.1.340 asks before it continues a session under a different
+account than the one that started it ("Continue this session as …"). Other
+CLIs may add an account or terms question like it. Firstchair never answers
+one: `consent.py` recognizes the dialog's wording on a CLI's own screen or
+error output (never a model's reply), the run fails with
+`consent_required`, and the account is flagged **needs consent**. The engine
+never switches onto it; when the active account needs consent it leaves it
+alone, because the person's own terminal can answer. Open the CLI on that
+sign-in once and answer it.
+
 ## Files
 
 All in `~/.local/state/firstchair/switch/`, private to you:

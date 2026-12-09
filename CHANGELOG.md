@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Consent questions: when a CLI stops to ask the user something (Claude
+  Code 2.1.340's "Continue this session as …" account dialog, or a terms or
+  account screen another CLI may add), Firstchair never answers it. Workers
+  and stages fail with `consent_required`, which hands the stage to another
+  account; usage probes stop at once; the switch engine flags the account
+  "needs consent" and never switches onto it. Open the CLI in a terminal on
+  that sign-in once and answer it yourself.
+
 ## 0.1.0a6
 
 - `firstchair auth watch`: an auto-switch engine for Codex, Grok and
