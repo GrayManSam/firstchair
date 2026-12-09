@@ -370,6 +370,8 @@ TEST_FAILURES = {
                      "Open it directly to see its message",
     "provider_turn_failed": "the provider refused the turn; it may be out of usage or credits",
     "authorization_failed": "the sign-in was refused; press l to sign in again",
+    "consent_required": "it stopped to ask for your consent (an account or terms question). Open it "
+                        "in a terminal on this sign-in once and answer; Firstchair never answers for you",
     "rate_limited": "out of usage or credits; try again after its reset, or add credits",
     "provider_timeout": "no answer within 3 minutes",
     "unsupported_provider_version": "Firstchair does not support this version",

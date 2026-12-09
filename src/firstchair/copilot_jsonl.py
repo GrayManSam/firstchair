@@ -65,16 +65,26 @@ def parse_usage_file(raw: bytes | None) -> tuple[Usage, int | None]:
     return Usage("measured", totals["inputTokens"], totals["outputTokens"]), totals["cacheReadTokens"]
 
 
+def _consent(output: bytes) -> str | None:
+    """consent_required when an error event says Copilot stopped to ask the user something."""
+    from . import consent
+
+    for line in output.decode("utf-8", errors="replace").split("\n"):
+        if '"error"' in line and consent.detect(line):
+            return consent.CODE
+    return None
+
+
 def parse_copilot_jsonl(
     output: bytes, *, version: str, returncode: int, usage_file: bytes | None = None,
 ) -> Reply:
     """Extract the reply from the already bounded stdout of one prompt-mode run."""
     check_version("copilot", version)
     if returncode != 0:
-        raise ProviderError("provider_exit")
+        raise ProviderError(_consent(output) or "provider_exit")
     events = _events(output)
     if any(event["type"] in {"error", "session.error"} for event in events):
-        raise ProviderError("provider_turn_failed")
+        raise ProviderError(_consent(output) or "provider_turn_failed")
     results = [event for event in events if event["type"] == "result"]
     if len(results) != 1 or results[0] is not events[-1]:
         raise ProviderError("malformed_response")

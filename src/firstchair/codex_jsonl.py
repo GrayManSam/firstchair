@@ -1,6 +1,7 @@
 """Parse a bounded response from a single Codex CLI turn."""
 
 from .provider import ProviderError
+from . import consent
 from .strict_json import load_json
 from .usage import Reply, Usage, parse_usage
 from .versions import check_version
@@ -44,6 +45,8 @@ def _refusal(output: bytes) -> str | None:
         message = detail.get("message") if isinstance(detail, dict) else None
         if not isinstance(message, str):
             continue
+        if consent.detect(message):
+            return consent.CODE
         if any(phrase in message.lower() for phrase in OUT_OF_USAGE):
             return "rate_limited"
         if event.get("type") == "turn.failed" and any(

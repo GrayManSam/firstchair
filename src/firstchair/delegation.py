@@ -35,6 +35,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import cswap, outcomes
+from . import consent, strict_json
 from .accounts import CREDENTIAL_OVERRIDES, HOME_VARIABLE, account_environment, claude_failure, list_profiles
 from .agy_json import agy_cached_tokens, forget_agy_conversation, parse_agy_json, parse_agy_result
 from .claude_json import MODEL_NAME, main_model, parse_claude_json
@@ -108,7 +109,9 @@ AGY_DENY = {
 REPLY_LIMIT = 20_000
 USAGE_LOG_LIMIT = 2 * 1024 * 1024
 # The causes a summary can give for a rejected worker.
-WORKER_FAILURES = ("rate_limited", "authorization_failed", "provider_exit", "malformed_response")
+WORKER_FAILURES = (
+    "rate_limited", "authorization_failed", "consent_required", "provider_exit", "malformed_response",
+)
 # Delegation logs and run records never travel into a worker's worktree.
 STATE_EXCLUDES = (":(exclude).firstchair", ":(exclude).triadmux")
 # Handles to the lead's own agents and data that carry no secret-looking name.
@@ -678,6 +681,24 @@ def read_structured_reply(job: Job, runtime_dir: Path) -> tuple[str, CodexUsage,
     return parsed.text, usage, parsed.model, cache
 
 
+def consent_in_errors(output: bytes) -> bool:
+    """A consent question in the CLI's own error or result events, never in assistant text."""
+    for line in output.decode("utf-8", errors="replace").split("\n"):
+        if not any(mark in line for mark in ('"error"', '"result"', "session.error", "turn.failed")):
+            continue
+        try:
+            event = strict_json.load_json(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(event, dict):
+            continue
+        kind = str(event.get("type", ""))
+        if kind in ("error", "turn.failed", "session.error") or (kind == "result" and event.get("is_error") is True):
+            if consent.detect(json.dumps(event)):
+                return True
+    return False
+
+
 def worker_failure(provider: str, returncode: int | None, runtime_dir: Path) -> str:
     """A rejected worker's cause as a code. The provider's own message is never kept."""
     if returncode == 0:
@@ -687,6 +708,13 @@ def worker_failure(provider: str, returncode: int | None, runtime_dir: Path) -> 
             output = stream.read(USAGE_LOG_LIMIT)
     except OSError:
         return "provider_exit"
+    try:
+        errors = (runtime_dir / "stderr.log").read_bytes()[-USAGE_LOG_LIMIT:]
+    except OSError:
+        errors = b""
+    # A CLI that stopped on a consent question prints it as its own message, not a model reply.
+    if consent.detect(errors) or consent_in_errors(output):
+        return consent.CODE
     if provider == "codex":
         return codex_failure(output)
     if provider == "claude":

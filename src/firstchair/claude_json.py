@@ -5,6 +5,7 @@ import re
 import time
 from dataclasses import replace
 
+from . import consent
 from .provider import ProviderError
 from .quota import parse_claude_stream
 from .strict_json import load_json
@@ -32,6 +33,8 @@ def parse_claude_json(output: bytes, *, version: str, returncode: int) -> Reply:
         raise ProviderError(invalid_result)
 
     if result.get("is_error") is True:
+        if consent.detect(str(result.get("result") or "")):
+            raise ProviderError(consent.CODE)
         status = result.get("api_error_status")
         if status == 429:
             raise ProviderError("rate_limited")

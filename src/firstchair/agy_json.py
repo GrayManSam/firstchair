@@ -42,15 +42,17 @@ def agy_cached_tokens(result: dict[str, object]) -> int | None:
 
 def parse_agy_json(output: bytes, *, version: str, returncode: int) -> Reply:
     """Extract a reply from the already bounded stdout of one headless run."""
+    from . import consent
+
     check_version("agy", version)
     if returncode != 0:
-        raise ProviderError("provider_exit")
+        raise ProviderError(consent.CODE if consent.detect(output) else "provider_exit")
     result = parse_agy_result(output)
     status = result.get("status")
     if not isinstance(status, str):
         raise ProviderError("malformed_response")
     if status != "SUCCESS":
-        raise ProviderError("provider_turn_failed")
+        raise ProviderError(consent.CODE if consent.detect(str(result.get("error") or "")) else "provider_turn_failed")
     text = result.get("response")
     if not isinstance(text, str) or not text.strip():
         raise ProviderError("malformed_response")
