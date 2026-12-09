@@ -14,6 +14,15 @@ the CLI in a terminal once and answer it there.
 
 Only a CLI's own screens and error output are checked, never a model's reply,
 and the phrases are the dialog's own wording, so ordinary text doesn't match.
+
+GitHub Copilot CLI asks a different question when an account hits a rate
+limit: "Switch to Copilot Fusion mode?" ("Switch to auto mode?" in remote
+sessions), quoted from ``copilot help limits`` on 1.0.117 and the 1.0.108
+changelog. Yes would move the session onto other models, billed per model on
+the user's plan. Firstchair never answers it either. Because the account is
+out of usage, it is reported as ``rate_limited`` (``code`` below), not as a
+consent question: the account rests, rotation or a fallback takes the stage,
+and there is nothing for the user to answer in a terminal.
 """
 
 from __future__ import annotations
@@ -45,18 +54,49 @@ PHRASES = (
     "signed in as a different account",
 )
 
+# Lowercase. Copilot CLI's rate-limit question (copilot help limits, 1.0.108+).
+# Also matches the rate-limit errors that name the same mode (1.0.109).
+RATE_LIMIT_SWITCH = (
+    "switch to copilot fusion mode",
+    "switch to auto mode",
+)
+RATE_LIMIT_CODE = "rate_limited"
+
 _SPACE = re.compile(r"\s+")
+
+
+def _flat(text: str | bytes) -> str:
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    # Screens wrap and pad; compare with single spaces and straight quotes.
+    return _SPACE.sub(" ", text.lower()).replace("’", "'")
 
 
 def detect(text: str | bytes | None) -> str | None:
     """The phrase that shows a consent question in text, or None."""
     if not text:
         return None
-    if isinstance(text, bytes):
-        text = text.decode("utf-8", errors="replace")
-    # Screens wrap and pad; compare with single spaces and straight quotes.
-    flat = _SPACE.sub(" ", text.lower()).replace("’", "'")
+    flat = _flat(text)
     return next((phrase for phrase in PHRASES if phrase in flat), None)
+
+
+def detect_switch(text: str | bytes | None) -> str | None:
+    """The phrase that shows Copilot's rate-limit "Switch to Copilot Fusion mode?" question, or None."""
+    if not text:
+        return None
+    flat = _flat(text)
+    return next((phrase for phrase in RATE_LIMIT_SWITCH if phrase in flat), None)
+
+
+def code(text: str | bytes | None) -> str | None:
+    """The failure code for a question a CLI stopped on, or None.
+
+    Copilot's switch-to-Fusion question is ``rate_limited``; every other
+    question here is ``consent_required``. Neither is ever answered.
+    """
+    if detect_switch(text):
+        return RATE_LIMIT_CODE
+    return CODE if detect(text) else None
 
 
 def advice(provider: str) -> str:

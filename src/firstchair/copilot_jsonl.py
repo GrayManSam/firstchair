@@ -65,13 +65,54 @@ def parse_usage_file(raw: bytes | None) -> tuple[Usage, int | None]:
     return Usage("measured", totals["inputTokens"], totals["outputTokens"]), totals["cacheReadTokens"]
 
 
+def usage_models(raw: bytes | None) -> list[str]:
+    """The model names in the usage file, most output tokens first. Malformed reads as none.
+
+    These are the names Copilot itself wrote, so a Fusion run's routed models
+    show here when the CLI reports them.
+    """
+    from .claude_json import MODEL_NAME
+
+    if not raw:
+        return []
+    try:
+        report = load_json(raw.decode("utf-8"))
+    except (ValueError, RecursionError, UnicodeError):
+        return []
+    metrics = report.get("modelMetrics") if isinstance(report, dict) else None
+    if not isinstance(metrics, dict):
+        return []
+    found: list[tuple[int, str]] = []
+    for name, entry in metrics.items():
+        usage = entry.get("usage") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or not MODEL_NAME.fullmatch(name) or not isinstance(usage, dict):
+            return []
+        output = usage.get("outputTokens", 0)
+        if type(output) is not int or not 0 <= output <= MAX_TOKEN_COUNT:
+            return []
+        found.append((output, name))
+    return [name for _, name in sorted(found, key=lambda item: (-item[0], item[1]))]
+
+
 def _consent(output: bytes) -> str | None:
-    """consent_required when an error event says Copilot stopped to ask the user something."""
+    """The code for a question Copilot stopped on, from its error events.
+
+    ``consent_required`` for an account or terms question, ``rate_limited``
+    for its "Switch to Copilot Fusion mode?" rate-limit question (consent.py).
+    """
     from . import consent
 
     for line in output.decode("utf-8", errors="replace").split("\n"):
-        if '"error"' in line and consent.detect(line):
-            return consent.CODE
+        try:
+            event = load_json(line) if line.strip() else None
+        except (ValueError, RecursionError):
+            event = None
+        kind = event.get("type") if isinstance(event, dict) else None
+        # Error events only, never an assistant message that quotes the words.
+        if (kind in {"error", "session.error"} or (kind is None and '"error"' in line)) and (
+            found := consent.code(line)
+        ):
+            return found
     return None
 
 

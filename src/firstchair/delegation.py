@@ -35,13 +35,14 @@ from datetime import datetime
 from pathlib import Path
 
 from . import cswap, outcomes
-from . import consent, strict_json
+from . import consent, fusion, strict_json
 from .accounts import CREDENTIAL_OVERRIDES, HOME_VARIABLE, account_environment, claude_failure, list_profiles
 from .agy_json import agy_cached_tokens, forget_agy_conversation, parse_agy_json, parse_agy_result
 from .claude_json import MODEL_NAME, main_model, parse_claude_json
 from .copilot_jsonl import forget_sessions as forget_copilot_sessions
 from .copilot_jsonl import parse_copilot_jsonl
 from .copilot_jsonl import parse_usage_file as parse_copilot_usage_file
+from .copilot_jsonl import usage_models as copilot_usage_models
 from .codex_jsonl import CodexUsage, codex_failure, parse_codex_jsonl
 from .provider import ProviderError
 from .grok_jsonl import grok_failure
@@ -249,6 +250,8 @@ class Job:
     model: str | None = None
     effort: str | None = None
     lead: str = "claude"
+    # Copilot Fusion's tier, when model is "fusion": the one asked for, else the configured one.
+    fusion_tier: str | None = None
     base: str = "HEAD"
     prepare: str | None = None
     prompt_template: str = DEFAULT_TEMPLATE
@@ -458,6 +461,8 @@ def build_command(job: Job, prompt_file: Path, reply_file: Path) -> tuple[list[s
             "--deny-tool", "shell", "--deny-tool", "url", "--deny-tool", "memory",
         ]
         argv += ["--allow-tool", "write"] if job.mode == "write" else ["--deny-tool", "write"]
+        # Copilot Fusion is --model fusion. Its tier is not an argument: outside ACP
+        # mode Copilot reads it from the fusionTier setting, checked in fusion.preflight.
         if job.model:
             argv += ["--model", job.model]
         if job.effort:
@@ -683,6 +688,11 @@ def read_structured_reply(job: Job, runtime_dir: Path) -> tuple[str, CodexUsage,
 
 def consent_in_errors(output: bytes) -> bool:
     """A consent question in the CLI's own error or result events, never in assistant text."""
+    return question_in_errors(output) == consent.CODE
+
+
+def question_in_errors(output: bytes) -> str | None:
+    """The code for a question in the CLI's own error or result events, never in assistant text."""
     for line in output.decode("utf-8", errors="replace").split("\n"):
         if not any(mark in line for mark in ('"error"', '"result"', "session.error", "turn.failed")):
             continue
@@ -694,9 +704,34 @@ def consent_in_errors(output: bytes) -> bool:
             continue
         kind = str(event.get("type", ""))
         if kind in ("error", "turn.failed", "session.error") or (kind == "result" and event.get("is_error") is True):
-            if consent.detect(json.dumps(event)):
-                return True
-    return False
+            found = consent.code(json.dumps(event))
+            if found:
+                return found
+    return None
+
+
+def switch_on_timeout(provider: str, runtime_dir: Path) -> str | None:
+    """``rate_limited`` when a Copilot worker that ran out of time was showing its switch question.
+
+    Copilot asks "Switch to Copilot Fusion mode?" when an account hits a rate
+    limit. The worker's stdin is empty, so nobody can answer, and Firstchair
+    never does; if the run then times out, the account still rests.
+    """
+    if provider != "copilot":
+        return None
+    for log in ("stderr.log", "stdout.log"):
+        try:
+            with (runtime_dir / log).open("rb") as stream:
+                stream.seek(0, os.SEEK_END)
+                stream.seek(max(0, stream.tell() - USAGE_LOG_LIMIT))
+                tail = stream.read()
+        except OSError:
+            continue
+        if log == "stderr.log" and consent.detect_switch(tail):
+            return consent.RATE_LIMIT_CODE
+        if log == "stdout.log" and question_in_errors(tail) == consent.RATE_LIMIT_CODE:
+            return consent.RATE_LIMIT_CODE
+    return None
 
 
 def worker_failure(provider: str, returncode: int | None, runtime_dir: Path) -> str:
@@ -712,9 +747,11 @@ def worker_failure(provider: str, returncode: int | None, runtime_dir: Path) -> 
         errors = (runtime_dir / "stderr.log").read_bytes()[-USAGE_LOG_LIMIT:]
     except OSError:
         errors = b""
-    # A CLI that stopped on a consent question prints it as its own message, not a model reply.
-    if consent.detect(errors) or consent_in_errors(output):
-        return consent.CODE
+    # A CLI that stopped on a question prints it as its own message, not a model reply.
+    # Copilot's "Switch to Copilot Fusion mode?" is rate_limited; the rest consent_required.
+    question = consent.code(errors) or question_in_errors(output)
+    if question:
+        return question
     if provider == "codex":
         return codex_failure(output)
     if provider == "claude":
@@ -1228,16 +1265,25 @@ def choose_account(provider: str) -> Choice:
 
 def _resolve(
     args: argparse.Namespace,
-) -> tuple[Path, str, dict[str, str], str, float, Choice, dict[str, object] | None]:
+) -> tuple[Path, str, dict[str, str], str, float, Choice, dict[str, object] | None, str | None, str | None]:
+    """Repo, worker, environment, name, timeout, account, routing, model and Fusion tier."""
     repo = repo_root(Path(args.repo or Path.cwd()))
-    if args.provider in {"auto", "self"} and (args.model or args.effort):
-        raise DelegateError("--model and --effort require an explicit worker")
+    tier_option = getattr(args, "fusion_tier", None)
+    if args.provider in {"auto", "self"} and (args.model or args.effort or tier_option):
+        raise DelegateError("--model, --effort and --fusion-tier require an explicit worker")
     if args.profile is not None and args.provider in {"auto", "self"}:
         raise DelegateError("--profile requires an explicit worker")
     try:
         kind = outcomes.check_kind(getattr(args, "kind", None))
     except ValueError as error:
         raise DelegateError(str(error)) from None
+    if args.provider not in {"auto", "self"}:
+        # A Fusion option the named worker cannot take is refused before anything
+        # looks for the worker's CLI, so the reason given is the real one.
+        try:
+            fusion.resolve(args.provider, args.model, tier_option)
+        except fusion.FusionError as error:
+            raise DelegateError(str(error)) from None
     routed = getattr(args, "route", None)
     if routed is not None:
         # The conductor resolved this seat when it planned the score. Running
@@ -1263,19 +1309,30 @@ def _resolve(
         choice = choose_account(provider)
     else:
         choice = Choice(Account(provider, args.profile))
+    try:
+        model, tier = fusion.resolve(provider, args.model, tier_option)
+    except fusion.FusionError as error:
+        raise DelegateError(str(error)) from None
     profile = choice.account.profile
     env = worker_environment(provider, profile)
+    if model == fusion.MODEL:
+        # Fails closed before a worker starts: too old a Copilot, or a tier
+        # that the sign-in's fusionTier setting does not name.
+        try:
+            tier = fusion.preflight(env, tier)
+        except fusion.FusionError as error:
+            raise DelegateError(str(error)) from None
     name = check_name(args.name or default_name(provider))
     timeout = DEFAULT_TIMEOUT[args.mode] if args.timeout is None else args.timeout
     if not math.isfinite(timeout) or timeout <= 0:
         raise DelegateError("--timeout must be a finite positive number")
-    return repo, provider, env, name, timeout, choice, reason
+    return repo, provider, env, name, timeout, choice, reason, model, tier
 
 
 def dispatch(args: argparse.Namespace) -> int:
     """Run one worker for the command line: own SIGTERM and print the summary."""
     if args.dry_run:
-        repo, provider, _, _, timeout, choice, reason = _resolve(args)
+        repo, provider, _, _, timeout, choice, reason, model, tier = _resolve(args)
         resolve_base(repo, getattr(args, "base", None), args.with_changes)
         template = check_template(getattr(args, "prompt_template", None))
         print(json.dumps({
@@ -1285,7 +1342,8 @@ def dispatch(args: argparse.Namespace) -> int:
             "provider": provider,
             "mode": args.mode,
             "timeout_seconds": timeout,
-            "model": args.model,
+            "model": model,
+            **({"fusion_tier": tier} if model == fusion.MODEL else {}),
             "effort": args.effort,
             "kind": getattr(args, "kind", None),
             "prompt_template": template,
@@ -1369,7 +1427,7 @@ def launch_job(
     ``setup_lock`` serializes the git steps before and after the worker. The
     worker process itself runs outside the lock.
     """
-    repo, provider, env, name, timeout, choice, reason = _resolve(args)
+    repo, provider, env, name, timeout, choice, reason, model, tier = _resolve(args)
     session = session_id(args, create=True)
     task = read_task(args)
     declared = check_paths(getattr(args, "paths", None))
@@ -1378,7 +1436,7 @@ def launch_job(
         worktree=worktree_root(repo) / name,
         log_dir=delegations_root(repo) / name,
         timeout=timeout,
-        model=args.model, effort=args.effort, lead=args.lead,
+        model=model, effort=args.effort, lead=args.lead, fusion_tier=tier,
         base=resolve_base(repo, getattr(args, "base", None), args.with_changes),
         prepare=check_prepare(getattr(args, "prepare", None)),
         prompt_template=check_template(getattr(args, "prompt_template", None)),
@@ -1416,6 +1474,7 @@ def launch_job(
     prepared: dict[str, object] | None = None
     cache: dict[str, int] = {}
     model_used: str | None = None
+    fusion_models: list[str] | None = None
     expected: tuple[str, str] | None = None
     edits: tuple[list[str], int, int] | None = None
     checked: dict[str, object] | None = None
@@ -1494,6 +1553,16 @@ def launch_job(
                         reply, usage, model_used, structured = read_structured_reply(job, runtime_dir)
                     except ProviderError:
                         accepted = False
+                    if accepted and job.model == fusion.MODEL:
+                        # The models Copilot itself named, from the usage file the
+                        # versioned parser just accepted; fusion:<tier> when it named none.
+                        usage_path = runtime_dir / "usage.json"
+                        usage_report: bytes | None = None
+                        with contextlib.suppress(OSError):
+                            usage_report = usage_path.read_bytes() if usage_path.is_file() else None
+                        model_used, fusion_models = fusion.recorded_models(
+                            job.fusion_tier, model_used, copilot_usage_models(usage_report),
+                        )
                 elif code == 0:
                     reply = extract_reply(job, reply_file, runtime_dir)
                     if provider == "grok" and usage.provenance == "measured":
@@ -1507,6 +1576,8 @@ def launch_job(
                         expected = expected_model(job, env)
                 if not accepted and code is not None:
                     failure = worker_failure(provider, code, runtime_dir)
+                elif code is None:
+                    failure = switch_on_timeout(provider, runtime_dir)
                 if not accepted:
                     # The logs go with the temporary directory. Keep the end for diagnosis.
                     with contextlib.suppress(OSError):
@@ -1575,6 +1646,8 @@ def launch_job(
     }
     if prepared is not None:
         summary["prepare"] = prepared
+    if job.model == fusion.MODEL:
+        summary["fusion"] = {"tier": job.fusion_tier, "models": fusion_models or []}
     if choice.rotation is not None:
         summary["account"] = account_key(provider, choice.account.profile)
         summary["account_candidates"] = choice.candidates
@@ -1673,6 +1746,11 @@ def outcome_event(
     if expected is not None:
         # A best guess, never counted as the model used. See expected_model.
         event["model_expected"], event["model_source"] = expected
+    fused = summary.get("fusion")
+    if isinstance(fused, dict):
+        # Copilot Fusion: the tier, and every model Copilot named for the run.
+        event["fusion_tier"] = fused.get("tier")
+        event["models_used"] = list(fused.get("models") or [])
     check = summary.get("check")
     if isinstance(check, dict):
         event["tests"] = check["tests"]
@@ -1702,7 +1780,7 @@ def grade_reply(
     shown_reply = quote_untrusted(reply[:GRADE_CONTEXT_CHARS])
     grader = argparse.Namespace(**{
         **vars(args), "provider": "auto", "task": GRADE_TASK.format(task=shown_task, reply=shown_reply),
-        "prompt_file": None, "mode": "read", "name": name, "model": None, "effort": None,
+        "prompt_file": None, "mode": "read", "name": name, "model": None, "effort": None, "fusion_tier": None,
         "profile": None, "kind": "review", "source": "grade", "grade": False,
         "avoid": frozenset({provider}), "paths": None, "check": None, "route": None,
         "dry_run": False, "keep": False, "prepare": None, "with_changes": False,
@@ -2127,7 +2205,16 @@ def configure_parser(root: argparse.ArgumentParser) -> None:
         "--no-explore", action="store_true",
         help="Let auto take only the best measured worker, never a less measured one",
     )
-    run.add_argument("--model", help="Provider model override")
+    run.add_argument(
+        "--model",
+        help="Provider model override. For Copilot, fusion picks Copilot Fusion; fusion:TIER "
+             "also names its tier",
+    )
+    run.add_argument(
+        "--fusion-tier", choices=fusion.TIERS,
+        help="Copilot Fusion tier (implies --model fusion). Copilot reads the tier from its "
+             "fusionTier setting, so the run is refused unless that setting matches",
+    )
     run.add_argument("--effort", help="Provider reasoning effort override")
     run.add_argument("--dry-run", action="store_true", help="Show the selection without launching a worker")
     run.add_argument("--keep", action="store_true", help="Keep a read task's worktree")

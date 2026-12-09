@@ -73,6 +73,9 @@ class ConsentRequired(ProbeError):
     """The CLI stopped to ask the person something (consent.py). The probe never answers it."""
 
 
+class RateLimitSwitch(ProbeError):
+    """Copilot asked "Switch to Copilot Fusion mode?" after a rate limit. The probe never answers it."""
+
 
 def ask(
     argv: Sequence[str],
@@ -146,6 +149,10 @@ def ask(
 
             def startup_done() -> bool:
                 screen = screen_text(output)
+                # Copilot's "Switch to Copilot Fusion mode?" is checked before anything
+                # is typed: Enter would choose Yes and move the session to other models.
+                if consent.detect_switch(screen):
+                    raise RateLimitSwitch(consent.detect_switch(screen) or "")
                 for index, (text, keys) in enumerate(respond):
                     if index not in answered_prompts and text in screen:
                         answered_prompts.add(index)
@@ -168,6 +175,8 @@ def ask(
             os.write(fd, b"\r")
             def answer_done() -> bool:
                 screen = screen_text(output[mark:])
+                if consent.detect_switch(screen):
+                    raise RateLimitSwitch(consent.detect_switch(screen) or "")
                 if consent.detect(screen):
                     raise ConsentRequired(consent.detect(screen) or "")
                 return answered(screen)

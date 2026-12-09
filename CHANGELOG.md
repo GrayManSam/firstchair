@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Copilot Fusion, GitHub's server-side multi-model router, for Copilot
+  workers and score parts: `--model fusion`, `--model fusion:high` or
+  `--fusion-tier standard|high|max` (`"model": "fusion:max"` in a score).
+  Copilot CLI takes the tier only from its `fusionTier` setting outside ACP
+  mode, so Firstchair checks that setting before the worker starts and
+  refuses a mismatch with the `copilot config fusionTier TIER` command to
+  run; it never changes your Copilot settings. Fusion needs Copilot CLI
+  1.0.106 or later, and a Fusion model or tier for another assistant, or an
+  unknown tier, is refused. The outcome ledger records the models Copilot
+  named in its usage report (`models_used`, `model_used`) and the tier
+  (`fusion_tier`), or `fusion:TIER` when it names none. Billing is per model
+  on your own Copilot plan.
+- Copilot's rate-limit question "Switch to Copilot Fusion mode?" is never
+  answered. Workers and stages fail with `rate_limited`, the account rests,
+  and rotation or a fallback takes the work. The usage probe stops on it
+  before typing anything.
+
 ## 0.1.0a8
 
 - The switch engine's reason in `.last-use.json` is one line of at most 120
