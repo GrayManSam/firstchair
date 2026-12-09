@@ -1277,6 +1277,13 @@ def _resolve(
         kind = outcomes.check_kind(getattr(args, "kind", None))
     except ValueError as error:
         raise DelegateError(str(error)) from None
+    if args.provider not in {"auto", "self"}:
+        # A Fusion option the named worker cannot take is refused before anything
+        # looks for the worker's CLI, so the reason given is the real one.
+        try:
+            fusion.resolve(args.provider, args.model, tier_option)
+        except fusion.FusionError as error:
+            raise DelegateError(str(error)) from None
     routed = getattr(args, "route", None)
     if routed is not None:
         # The conductor resolved this seat when it planned the score. Running
