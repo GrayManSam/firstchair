@@ -166,7 +166,8 @@ without starting a worker when the earlier part returned an empty reply.
 
 A part can also set how its worker runs: `base` (the ref its worktree
 starts from), `confine` and `hide` (the bubblewrap sandbox described under
-worker isolation), `model` and `effort` (named seats only), `prepare` (one
+worker isolation), `model` and `effort` (named seats only; a `copilot` seat
+takes `fusion` or `fusion:TIER` for Copilot Fusion), `prepare` (one
 shell command the conductor runs in the worktree before the worker) and
 `keep_logs`. A top-level `"defaults"` object sets the same fields for every
 part, and a part's own value wins. `base` does not combine with
@@ -318,7 +319,8 @@ with or without `--rotate-accounts`. Run
 The lead owns Git integration.
 
 Delegation uses the worker CLI's existing login and provider quota. Select an
-explicit worker to pass `--model` or `--effort`. Summaries report measured
+explicit worker to pass `--model` or `--effort` (`--fusion-tier` for Copilot
+Fusion; see the README). Summaries report measured
 input and output tokens for a successful Codex or Grok run, and for a Claude
 worker reply the versioned parser accepts. Other usage is reported as unknown.
 When the provider reports cached input, the summary adds

@@ -237,7 +237,8 @@ Copilot CLI 1.0.117 and Antigravity 1.5.21. Where they differ:
 | Write workers | yes | yes | with `--allow-grok-write` | yes | yes |
 | Model it ran, from its own output | no | yes | yes | yes | no |
 | Model it should have run (best guess) | requested, else its default | | | | requested |
-| Out-of-usage failure recognized | yes | yes | not yet | not yet | not yet |
+| Multi-model router | | | | Copilot Fusion: `--model fusion[:TIER]`, `--fusion-tier` | |
+| Out-of-usage failure recognized | yes | yes | not yet | its "Switch to Copilot Fusion mode?" question | not yet |
 | Refused sign-in recognized | yes | yes | yes | not yet | not yet |
 
 - **Grok writes are opt-in.** A Grok write worker can run terminal
@@ -254,6 +255,51 @@ Copilot CLI 1.0.117 and Antigravity 1.5.21. Where they differ:
   so Firstchair reports `provider_exit` instead of guessing. Copilot and
   Antigravity also find a sign-in outside their home folder, so an empty
   named sign-in doesn't reproduce the error.
+
+### Copilot Fusion
+
+[Copilot Fusion](https://github.com/github/copilot-cli/blob/main/changelog.md)
+is GitHub's server-side router: Copilot picks the model for each turn. Pick
+it for a Copilot worker or a Copilot part of a score:
+
+```sh
+firstchair delegate run copilot --model fusion "Review the parser"
+firstchair delegate run copilot --model fusion:high "Review the parser"   # same as --fusion-tier high
+```
+
+In a score, set `"model": "fusion"` or `"model": "fusion:max"` on a
+`copilot` part.
+
+| Option | Effect |
+| --- | --- |
+| `--model fusion` | Run on Copilot Fusion, at the tier your Copilot settings name |
+| `--model fusion:TIER`, `--fusion-tier TIER` | Also require that tier: `standard`, `high` or `max` |
+
+- **The tier comes from your Copilot settings.** Outside its ACP mode,
+  Copilot CLI takes the Fusion tier only from its `fusionTier` setting
+  (`COPILOT_AUTO_TIER` is a different setting, the Auto routing profile).
+  Firstchair never changes your Copilot settings, so a tier you ask for is
+  checked against that setting before the worker starts, and a mismatch is
+  refused with the command to run, such as `copilot config fusionTier high`.
+  A named sign-in has its own settings. An organization can pin a tier that
+  overrides yours; Copilot then says so in its own output.
+- **Fusion needs Copilot CLI 1.0.106 or later.** An older one, or one whose
+  version can't be read, is refused before anything starts.
+- **Fusion is Copilot only.** A Fusion model or tier for any other assistant
+  is refused, and so is an unknown tier.
+- **Which models ran.** The outcome ledger records the models Copilot named
+  in its usage report, most output first, in `models_used`, the first of
+  them as `model_used`, and the tier in `fusion_tier`. When Copilot names no
+  routed model, `model_used` is `fusion:TIER` (or `fusion`). Firstchair
+  never guesses a model name.
+- **Billing.** Fusion is billed per model on your own Copilot plan: each
+  turn counts against your plan at the rate of the model Copilot routed it
+  to. Firstchair adds no charge of its own.
+- **Copilot's rate-limit question.** When an account hits a rate limit,
+  Copilot may ask "Switch to Copilot Fusion mode?". Firstchair never answers
+  it, so nothing switches to Fusion behind your back. The worker or stage
+  fails with `rate_limited`, the account rests, and rotation or a fallback
+  takes the work.
 
 ## Accounts and usage
 

@@ -34,7 +34,7 @@ try:
 except ImportError:  # No POSIX file locks on this platform.
     fcntl = None  # type: ignore[assignment]
 
-from . import outcomes
+from . import fusion, outcomes
 from .delegation import (
     WORKER_FAILURES,
     BRANCH_PREFIX,
@@ -248,6 +248,13 @@ def read_score(path: Path) -> Score:
             # A shared model or effort names one provider's setting, so it skips these seats.
             options.pop("model", None)
             options.pop("effort", None)
+        model = options.get("model")
+        if isinstance(model, str) and fusion.is_fusion(model):
+            # Copilot Fusion (model fusion or fusion:TIER) is a Copilot seat's option.
+            try:
+                fusion.resolve(seat, model, None)
+            except fusion.FusionError as error:
+                raise DelegateError(f"part {name}: {error}") from None
         parts.append(Part(
             name, seat, mode, task.strip(), None if timeout is None else float(timeout), after,
             **options,  # type: ignore[arg-type]

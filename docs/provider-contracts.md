@@ -137,7 +137,7 @@ exit of 0 with a rejected envelope is a failed part.
 | Codex CLI | The existing delegate command: `exec --ephemeral`, `read-only` or `workspace-write`. |
 | Claude Code | `claude --restricted -p --output-format json --no-session-persistence --setting-sources "" --strict-mcp-config --mcp-config '{"mcpServers":{}}' --tools TOOLS --permission-mode MODE --permission-prompts none` |
 | Grok Build | A read worker uses the live deny list above, with `--output-format json`, `--permission-mode dontAsk`, `--disable-web-search` and tools `read_file,list_dir,grep`. A write worker stays `--permission-mode bypassPermissions` with no `--deny` rules, which is why it needs `--allow-grok-write`. Both pass `--no-subagents`. Seat `self` starts another Grok process. That process does not start its own subagents. |
-| GitHub Copilot CLI | The live command above with `--allow-tool write` instead of `--deny-tool write` for a write part, plus `--model` and `--reasoning-effort`. Deny rules win over every allow, and in `-p` a tool request no rule allows is denied. |
+| GitHub Copilot CLI | The live command above with `--allow-tool write` instead of `--deny-tool write` for a write part, plus `--model` and `--reasoning-effort`. Deny rules win over every allow, and in `-p` a tool request no rule allows is denied. Copilot Fusion is `--model fusion` (see below). |
 | Antigravity CLI | The live command above. A write part drops `write_file(/)` from the deny list and keeps the rest. `--model` and `--effort` pass through. |
 
 `TOOLS` is `Read,Grep,Glob` for a read part. A write part uses
@@ -146,6 +146,68 @@ exit of 0 with a rejected envelope is a failed part.
 and WebFetch tools unless `--tools` names them, and confines file tools to
 the working directory. The controller sets that directory to the part's
 worktree and does not name Bash, PowerShell, or WebFetch.
+
+### Copilot Fusion
+
+Copilot Fusion is GitHub's server-side multi-model router. A delegate
+worker or a conduct part picks it with `--model fusion`, `--model
+fusion:TIER` or `--fusion-tier TIER` (score parts: `"model": "fusion"` or
+`"fusion:TIER"` on a `copilot` seat). `firstchair run` stages pass no model
+to any provider, so they have no Fusion option. Sources, quoted from the
+[Copilot CLI changelog](https://github.com/github/copilot-cli/blob/main/changelog.md)
+and the installed 1.0.117's own help:
+
+| Version | Entry |
+| --- | --- |
+| 1.0.104 | "Managed model "fusion" now starts sessions on Auto and applies fusionTier settings" |
+| 1.0.106, 1.0.107 | "Shell completion for --model suggests the fusion alias"; "Add a Fusion tier setting to `copilot config`" |
+| 1.0.106, 1.0.107 | "`copilot help environment` now says a `COPILOT_AUTO_TIER` value of "fast" is ignored with a notice rather than rejected" |
+| 1.0.108 | "copilot help limits now quotes the rate-limit prompt as local sessions show it, "Switch to Copilot Fusion mode?", instead of "Switch to auto mode?"" |
+| 1.0.124 | "Choose a Copilot Fusion tier when launching the CLI in ACP mode with `--fusion-tier` or `--auto-tier`" |
+| 1.0.117 `copilot help config` | `fusionTier`: "Copilot Fusion tier used when the selected model is Auto: "standard", "high", or "max". Set with `copilot config fusionTier <tier>`; a managed organization setting may override it". "The CLI and SDK accept `fusion` as the model name; stored model IDs remain `auto`" |
+| 1.0.117 `copilot help environment` | `COPILOT_AUTO_TIER`: "optionally set the Auto routing profile to "efficiency", "balance", or "intelligence" […] Requires the effective model to be Auto and is overridden by --auto-tier or persisted configuration" |
+
+So `COPILOT_AUTO_TIER` is not the Fusion tier: it names an Auto routing
+profile, a separate setting. Outside ACP mode, the only official way to
+choose standard, high or max is the persisted `fusionTier` setting, and
+Firstchair runs prompt mode (`-p`), not ACP. The contract is therefore:
+
+- The worker command gets `--model fusion` and nothing else for Fusion. No
+  tier flag and no `COPILOT_AUTO_TIER` are passed.
+- Before a Fusion worker starts, Firstchair runs `copilot --version` and
+  `copilot config fusionTier` with the worker's environment (so a named
+  sign-in's `COPILOT_HOME` is used). Both read local state and send no
+  prompt. `copilot config KEY` prints the value, or exits 1 when it is
+  unset.
+- Fails closed: a version below 1.0.106 or an unreadable version is
+  refused. A requested tier the setting does not name (or an unset setting)
+  is refused with the `copilot config fusionTier TIER` command to run.
+  Firstchair never writes the user's Copilot settings. An organization's
+  managed tier can still override the setting; Firstchair cannot see it.
+- A Fusion model or tier for another provider, an unknown tier, or a
+  shorthand and `--fusion-tier` naming different tiers is refused.
+- Recording: `--usage-output-file` lists usage per model
+  (`modelMetrics.<model>`). For a Fusion run the outcome event gets
+  `models_used` (those names, most `outputTokens` first, without the
+  router names `auto` and `fusion`), `model_used` (the first of them, else
+  the reply event's `model` when it is not a router name, else
+  `fusion:TIER` or `fusion`) and `fusion_tier` (the one asked for, else the
+  configured one). Whether Copilot 1.0.117 writes routed model names there
+  for a Fusion run has not been checked against a real run; if it writes
+  only `auto`, the run records `fusion:TIER`. No name is ever guessed.
+
+Copilot's rate-limit question "Switch to Copilot Fusion mode?" ("Switch to
+auto mode?" in remote sessions) offers Yes, "Yes, and always switch when
+rate limited (saves a setting)" and No (`copilot help limits`, 1.0.117).
+Firstchair never answers it: worker stdin is `/dev/null`, and the usage
+probe checks every screen for it before typing anything, since Enter would
+choose Yes. The question means the account hit a rate limit, so it maps to
+`rate_limited`, not `consent_required`: found in Copilot's stderr or in an
+`error` or `session.error` event, never in assistant text, it fails the
+worker or stage, rests the account, and lets rotation or a fallback take
+the work. A worker that times out while the question is in its logs is
+also recorded as `rate_limited`. The question has not been seen in a real
+`-p` run; the fixtures use the wording from Copilot's help.
 
 ## Historical provider discovery
 
