@@ -7,7 +7,7 @@ import sys
 from time import monotonic
 from functools import partial
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 from . import accounts, describe_version
 from .config import read_synthetic_config
@@ -20,18 +20,31 @@ from .inventory import provider_inventory, routing_explanation
 from .live import PROVIDERS as LIVE_PROVIDERS
 from .live import LiveLimits, LiveProvider, LiveSession, describe, readiness
 from .parallel import run_bounded
+from .patterns import (
+    MAX_PATTERN_SEATS,
+    PATTERNS,
+    PRESETS,
+    ROLES,
+    PatternSession,
+    build_session,
+    resolve_team,
+    session_for,
+)
 from .provider import ExecutionLimits, ProviderError, SyntheticProvider
 from .quota import read_quota
 from .rotation import MAX_ACCOUNTS, Policy, Rotation, ledger_path, read_policy
 from .sessions import SESSION_ENV, require_owner, resolve_session
 from .state_listing import list_runs
 from .workflow import (
+    continue_steps,
     continue_workflow,
     demo_plan,
     demo_review,
     demo_synthesize,
+    record_pattern,
     recover_workflow,
     record_path,
+    run_steps,
     run_workflow,
 )
 
@@ -55,6 +68,15 @@ def default_state_dir() -> Path:
 def legacy_main(argv: list[str] | None = None) -> int:
     print(LEGACY_NOTICE, file=sys.stderr)
     return main(argv, prog="triadmux")
+
+
+def _verified_providers() -> list[str]:
+    """Live providers on PATH whose version passes the check, as doctor reports them."""
+    def probe(name: str) -> str | None:
+        return name if readiness(name)["contract"] in ("verified", "compatible") else None
+
+    found = run_bounded([partial(probe, name) for name in LIVE_PROVIDERS], limit=len(LIVE_PROVIDERS))
+    return [name for name in found if name is not None]
 
 
 def _read_seat_quota(seat: LiveProvider) -> object:
@@ -118,14 +140,40 @@ def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
     commands.add_parser("console", help="Open the live console (also: fchair, or firstchair alone)")
     doctor = commands.add_parser("doctor", help="Discover providers and check their versions")
     doctor.add_argument("--offline", action="store_true", help="Only search PATH; do not run --version")
-    run = commands.add_parser("run", help="Run a plan, review and synthesis workflow")
-    modes = run.add_mutually_exclusive_group(required=True)
+    run = commands.add_parser("run", help="Answer a task with a review, single, cascade or critique pattern")
+    modes = run.add_mutually_exclusive_group()
     modes.add_argument("--demo", action="store_true")
     modes.add_argument(
         "--provider", choices=("synthetic", *LIVE_PROVIDERS),
         help="Lead provider. Live providers run read-only with your existing sign-in",
     )
     run.add_argument("--reviewer", choices=LIVE_PROVIDERS, help="Live reviewer provider (default: the lead)")
+    run.add_argument(
+        "--pattern", choices=PATTERNS,
+        help="review: plan, review, answer (default). single: one answer. cascade: draft, "
+        "judge scores 1-5, escalate below --accept-score. critique: draft, parallel critics, revise",
+    )
+    run.add_argument(
+        "--effort-preset", choices=tuple(PRESETS),
+        help="standard = single, high = cascade, max = critique with up to 3 critics from other "
+        "vendors. Fills seats you did not name from installed, verified providers",
+    )
+    run.add_argument(
+        "--judge", type=_fallback_seat, metavar="PROVIDER[:PROFILE]",
+        help="cascade: who scores the draft (default: the reviewer)",
+    )
+    run.add_argument(
+        "--accept-score", type=int, metavar="N",
+        help="cascade: the lowest judge score that accepts the draft, 1-5 (default 3)",
+    )
+    run.add_argument(
+        "--escalate", type=_fallback_seat, metavar="PROVIDER[:PROFILE]",
+        help="cascade: who repairs a draft scored below --accept-score (default: the judge)",
+    )
+    run.add_argument(
+        "--critic", action="append", type=_fallback_seat, default=None, metavar="PROVIDER[:PROFILE]",
+        help="critique: a critic, repeatable up to 3 (default: the reviewer). Other vendors work best",
+    )
     run.add_argument(
         "--fallback", action="append", type=_fallback_seat, default=None, metavar="PROVIDER[:PROFILE]",
         help="Extra provider, or a second named account, used when an earlier one is out of usage",
@@ -211,6 +259,7 @@ def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
     if args.state_dir is None:
         args.state_dir = default_state_dir()
 
+    result: dict[str, Any]
     try:
         if args.command == "doctor":
             providers = provider_inventory()
@@ -238,7 +287,35 @@ def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
                 args.task = sys.stdin.read()
             if not args.task.strip():
                 raise ValueError("task must contain text")
-            live = args.provider in LIVE_PROVIDERS
+            if args.effort_preset is not None and args.demo:
+                raise ValueError("--effort-preset picks live providers and cannot run with --demo")
+            if not args.demo and args.provider is None and args.effort_preset is None:
+                raise ValueError("one of --demo, --provider or --effort-preset is required")
+            team = None
+            pattern_options = (args.judge, args.escalate, args.critic, args.accept_score)
+            if args.pattern not in (None, "review") or args.effort_preset is not None or any(
+                value is not None for value in pattern_options
+            ):
+                if args.provider is not None and args.provider not in LIVE_PROVIDERS:
+                    raise ValueError("run patterns and effort presets require a live --provider")
+                if args.demo:
+                    raise ValueError("run patterns require a live --provider or --effort-preset")
+                team = resolve_team(
+                    pattern=args.pattern, preset=args.effort_preset,
+                    lead=(args.provider, args.profile) if args.provider else None,
+                    reviewer=(args.reviewer, args.reviewer_profile) if args.reviewer else None,
+                    judge=args.judge, escalate=args.escalate, critics=args.critic or (),
+                    accept_score=args.accept_score, verified=_verified_providers,
+                )
+                for warning in team.warnings:
+                    print(f"warning: {warning}", file=sys.stderr)
+                if team.pattern == "review":
+                    # A preset may run the review pattern. Its seats feed the usual path.
+                    lead_seat, reviewer_seat = team.get("lead"), team.get("reviewer")
+                    assert lead_seat is not None and reviewer_seat is not None
+                    args.provider, args.profile = lead_seat.spec()
+                    args.reviewer, args.reviewer_profile = reviewer_seat.spec()
+            live = args.provider in LIVE_PROVIDERS or (team is not None and team.pattern != "review")
             tuning = (
                 args.account_token_limit, args.account_call_limit, args.account_window, args.account_cooldown,
                 args.account_switch_percent,
@@ -275,21 +352,25 @@ def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
                 if total is not None and not 0 < total <= 4 * 3600:
                     raise ValueError("total timeout must be greater than 0 and at most 14400 seconds")
                 deadline = None if total is None else monotonic() + total
-                lead = LiveProvider(args.provider, limits, args.workspace, args.profile, deadline)
-                reviewer_name = args.reviewer or args.provider
-                if reviewer_name == args.provider and args.reviewer_profile in (None, args.profile):
-                    reviewer = lead
+                def make(name: str, profile: str | None) -> LiveProvider:
+                    return LiveProvider(name, limits, args.workspace, profile, deadline)
+
+                session: LiveSession
+                if team is not None and team.pattern != "review":
+                    session = build_session(team, make, args.fallback or ())
+                    lead, reviewer = session.lead, session.reviewer
                 else:
-                    reviewer = LiveProvider(
-                        reviewer_name, limits, args.workspace,
-                        args.reviewer_profile or (args.profile if reviewer_name == args.provider else None),
-                        deadline,
-                    )
-                extras = tuple(
-                    LiveProvider(name, limits, args.workspace, profile, deadline)
-                    for name, profile in (args.fallback or [])
-                )
-                session = LiveSession(lead, reviewer, extras)
+                    lead = make(args.provider, args.profile)
+                    reviewer_name = args.reviewer or args.provider
+                    if reviewer_name == args.provider and args.reviewer_profile in (None, args.profile):
+                        reviewer = lead
+                    else:
+                        reviewer = make(
+                            reviewer_name,
+                            args.reviewer_profile or (args.profile if reviewer_name == args.provider else None),
+                        )
+                    extras = tuple(make(name, profile) for name, profile in (args.fallback or []))
+                    session = LiveSession(lead, reviewer, extras)
                 if args.rotate_accounts:
                     policy = Policy(**{
                         key: value for key, value in {
@@ -304,19 +385,32 @@ def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
                     named = {seat.provider for seat in session.seats()}
                     have = {(seat.provider, seat.profile) for seat in session.seats()}
                     pool = tuple(
-                        LiveProvider(item["provider"], limits, args.workspace, item["profile"], deadline)
+                        make(item["provider"], item["profile"])
                         for item in accounts.list_profiles()
                         if item["provider"] in named and (item["provider"], item["profile"]) not in have
                     )
-                    session = LiveSession(
-                        lead, reviewer, extras + pool,
-                        rotation=Rotation(ledger_path(), policy, reader=_read_seat_quota),
-                    )
+                    rotation = Rotation(ledger_path(), policy, reader=_read_seat_quota)
+                    if isinstance(session, PatternSession):
+                        session = session_for(
+                            session.pattern, session.roles, [*session.seats(), *pool],
+                            session.accept_score, session.warnings, rotation=rotation,
+                        )
+                    else:
+                        session = LiveSession(lead, reviewer, session.extras + pool, rotation=rotation)
                     if len(session.seats()) > MAX_ACCOUNTS:
                         raise ValueError(f"at most {MAX_ACCOUNTS} accounts can share a run")
+                elif isinstance(session, PatternSession):
+                    if len(session.seats()) > MAX_PATTERN_SEATS:
+                        raise ValueError(
+                            f"at most {MAX_PATTERN_SEATS} seats can share a {session.pattern} run; "
+                            "add --rotate-accounts for more"
+                        )
                 elif len(session.seats()) > 3:
                     raise ValueError("at most 3 providers can share a run; add --rotate-accounts for more")
-                stages = (session.plan, session.review, session.synthesize)
+                if isinstance(session, PatternSession):
+                    steps = session.steps()
+                else:
+                    stages = (session.plan, session.review, session.synthesize)
                 details = session.details
             elif args.provider:
                 settings = read_synthetic_config(args.config) if args.config is not None else {}
@@ -333,11 +427,35 @@ def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
                 if overrides or args.config is not None:
                     raise ValueError("execution configuration requires --provider")
                 stages = (demo_plan, demo_review, demo_synthesize)
-            if args.dry_run and live:
+            if args.dry_run and live and isinstance(session, PatternSession):
+                assert team is not None
                 result = {
                     "status": "planned",
+                    "pattern": team.pattern,
+                    "provider": session.lead.provider,
+                    "selection": "preset" if team.preset is not None else "explicit",
+                    "plan": team.as_record(),
+                    "roles": describe(session.roles),
+                    "failover": [seat.provider for seat in session.seats()],
+                    **({
+                        "rotation": session.rotation.policy.as_record(),
+                        "accounts": session.rotation.choose(session.seats(), session.lead)[1],
+                    } if session.rotation is not None else {}),
+                    "limits": {
+                        "stage_timeout": limits.timeout,
+                        "stage_output_bytes": limits.output_bytes,
+                        "stage_input_bytes": limits.input_bytes,
+                        "total_timeout": total,
+                    },
+                    "permissions": "read-only",
+                }
+            elif args.dry_run and live:
+                result = {
+                    "status": "planned",
+                    "pattern": "review",
                     "provider": args.provider,
-                    "selection": "explicit",
+                    "selection": "preset" if team is not None else "explicit",
+                    **({"plan": team.as_record()} if team is not None else {}),
                     "roles": describe({"lead": lead, "reviewer": reviewer}),
                     "stages": {"plan": "lead", "review": "reviewer", "synthesize": "lead"},
                     "failover": [seat.provider for seat in session.seats()],
@@ -381,12 +499,19 @@ def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
                             raise ValueError(
                                 f"{provider.provider} is not ready: {error}. Run firstchair doctor"
                             ) from None
-                result = run_workflow(
-                    args.task, args.state_dir, *stages, details=details,
-                    provider=args.provider or "demo",
-                    prelude=session.details() if live else None,
-                    session=resolve_session(args.session, create=True),
-                )
+                if live and isinstance(session, PatternSession):
+                    result = run_steps(
+                        args.task, args.state_dir, steps, pattern=session.pattern, details=details,
+                        provider=session.lead.provider, prelude=session.details(),
+                        session=resolve_session(args.session, create=True),
+                    )
+                else:
+                    result = run_workflow(
+                        args.task, args.state_dir, *stages, details=details,
+                        provider=args.provider or "demo",
+                        prelude=session.details() if live else None,
+                        session=resolve_session(args.session, create=True),
+                    )
         elif args.command == "resume":
             result = _resume(args)
         elif args.command == "recover":
@@ -413,14 +538,31 @@ def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
     return int(result.get("status") in {"failed", "interrupted"})
 
 
+_TEXT_STAGES = {
+    "review": ("plan", "review"),
+    "single": (),
+    "cascade": ("draft", "judge"),
+    "critique": ("draft", "critic-1", "critic-2", "critic-3"),
+}
+
+
 def _print_text(record: dict[str, object]) -> None:
     """Human-readable run summary. The JSON record stays on disk."""
     stages = record.get("stages")
+    pattern = record.get("pattern", "review")
+    shown = _TEXT_STAGES.get(pattern, ()) if isinstance(pattern, str) else ()
     if isinstance(stages, dict):
-        for name in ("plan", "review"):
+        for name in shown:
             stage = stages.get(name)
             if isinstance(stage, dict):
-                print(f"## {name.title()} ({stage.get('provider')})\n\n{stage.get('text', '').strip()}\n")
+                title = f"Critic {name.removeprefix('critic-')}" if name.startswith("critic-") else name.title()
+                print(f"## {title} ({stage.get('provider')})\n\n{str(stage.get('text', '')).strip()}\n")
+    cascade = record.get("cascade")
+    if pattern == "cascade" and isinstance(cascade, dict) and "score" in cascade:
+        print(
+            f"Judge score {cascade.get('score')}/5, accepted at {cascade.get('accept_score')} or more: "
+            f"{cascade.get('decision')}\n"
+        )
     if record.get("status") == "completed":
         print(f"## Result\n\n{str(record.get('result', '')).strip()}\n")
     else:
@@ -488,6 +630,7 @@ def _resume(args: argparse.Namespace) -> dict[str, object]:
         return continue_workflow(args.state_dir, args.run_id, *stages, session=owner)
     if provider_name not in LIVE_PROVIDERS:
         raise ValueError("run has no saved provider")
+    record_pattern(record)
     session = _resume_session(args, record)
     spent = session.spent()
     for seat in session.seats():
@@ -499,6 +642,10 @@ def _resume(args: argparse.Namespace) -> dict[str, object]:
             raise ValueError(
                 f"{seat.provider} is not ready: {error}. Run firstchair doctor"
             ) from None
+    if isinstance(session, PatternSession):
+        return continue_steps(
+            args.state_dir, args.run_id, session.steps(), details=session.details, session=owner,
+        )
     return continue_workflow(
         args.state_dir, args.run_id,
         session.plan, session.review, session.synthesize, details=session.details,
@@ -530,6 +677,8 @@ def _resume_session(args: argparse.Namespace, record: dict[str, object]) -> Live
         saved = record.get("workspace")
         if isinstance(saved, str) and Path(saved).is_dir():
             workspace = Path(saved)
+    pattern = record_pattern(record)
+    allowed_roles = ("lead", "reviewer") if pattern == "review" else ROLES
     specs: list[tuple[str, str | None]] = []
     saved_roles: dict[str, tuple[str, str | None]] = {}
     roster = record.get("roster")
@@ -544,14 +693,16 @@ def _resume_session(args: argparse.Namespace, record: dict[str, object]) -> Live
             if profile is not None and not isinstance(profile, str):
                 raise ValueError("invalid provider roster")
             roles = item.get("roles", [])
-            if not isinstance(roles, list) or any(role not in ("lead", "reviewer") for role in roles):
+            if not isinstance(roles, list) or any(role not in allowed_roles for role in roles):
                 raise ValueError("invalid provider roster")
             for role in roles:
                 if role in saved_roles:
                     raise ValueError("invalid provider roster")
                 saved_roles[role] = (name, profile)
             specs.append((name, profile))
-    if saved_roles and set(saved_roles) != {"lead", "reviewer"}:
+    if pattern == "review" and saved_roles and set(saved_roles) != {"lead", "reviewer"}:
+        raise ValueError("invalid provider roster")
+    if pattern != "review" and "lead" not in saved_roles:
         raise ValueError("invalid provider roster")
     if args.provider is not None:
         specs.append((args.provider, args.profile))
@@ -570,11 +721,28 @@ def _resume_session(args: argparse.Namespace, record: dict[str, object]) -> Live
     if "rotation" in record:
         # The run was started with account rotation. Keep its rules.
         rotation = Rotation(ledger_path(), read_policy(record["rotation"]), reader=_read_seat_quota)
-    if len(unique) > (MAX_ACCOUNTS if rotation is not None else 3):
+    seat_limit = 3 if pattern == "review" else MAX_PATTERN_SEATS
+    if len(unique) > (MAX_ACCOUNTS if rotation is not None else seat_limit):
         raise ValueError("too many providers or accounts share this run")
     seats = {
         spec: LiveProvider(spec[0], limits, workspace, spec[1], deadline) for spec in unique
     }
+    if pattern != "review":
+        cascade = record.get("cascade")
+        accept = cascade.get("accept_score") if isinstance(cascade, dict) else None
+        if accept is not None and (type(accept) is not int or not 1 <= accept <= 5):
+            raise ValueError("invalid cascade record")
+        warnings = record.get("warnings", [])
+        if not isinstance(warnings, list) or not all(isinstance(item, str) for item in warnings):
+            raise ValueError("invalid warning list")
+        pattern_session = session_for(
+            pattern, {role: seats[spec] for role, spec in saved_roles.items()}, list(seats.values()),
+            accept, warnings, rotation=rotation,
+        )
+        pattern_session.restore(record)
+        if args.retry_exhausted:
+            pattern_session.exhausted = []
+        return pattern_session
     if saved_roles:
         # Providers named on resume are extra seats. The saved roles stay put.
         lead, reviewer = seats[saved_roles["lead"]], seats[saved_roles["reviewer"]]

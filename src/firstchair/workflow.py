@@ -1,11 +1,16 @@
-"""Run a deterministic three-stage workflow and persist its progress."""
+"""Run a workflow of named stages and persist its progress.
+
+The default ``review`` pattern is plan, review and synthesize. The other
+patterns (see ``patterns.py``) use the same engine with their own stages.
+"""
 
 import json
 import os
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 from uuid import UUID, uuid4
 
 from .fallback import is_transient
@@ -15,6 +20,34 @@ from .redaction import redact_record
 from .sessions import require_owner
 
 STAGES = ("plan", "review", "synthesize")
+# Engine stages of each pattern, in order. Version 1 records are all "review".
+PATTERN_STAGES: dict[str, tuple[str, ...]] = {
+    "review": STAGES,
+    "single": ("answer",),
+    "cascade": ("draft", "judge", "escalate"),
+    "critique": ("draft", "critique", "revise"),
+}
+# Version 2 adds "pattern". Version 1 records are still read as "review" runs.
+SCHEMA_VERSION = 2
+READABLE_SCHEMAS = (1, 2)
+
+type Step = tuple[str, Callable[[Any], Any]]
+
+
+def readable_schema(record: object) -> bool:
+    return (
+        isinstance(record, dict)
+        and type(record.get("schema_version")) is int
+        and record["schema_version"] in READABLE_SCHEMAS
+    )
+
+
+def record_pattern(record: dict[str, object]) -> str:
+    """The run's pattern. A record without one is a plan, review and answer run."""
+    pattern = record.get("pattern", "review")
+    if not isinstance(pattern, str) or pattern not in PATTERN_STAGES:
+        raise ValueError("invalid or unsupported run record")
+    return pattern
 
 
 def record_path(state_dir: Path, run_id: str) -> Path:
@@ -77,12 +110,7 @@ def recover_workflow(
     path = record_path(state_dir, run_id)
     with _run_lock(path, create=False):
         record = json.loads(path.read_text(encoding="utf-8"))
-        if (
-            not isinstance(record, dict)
-            or type(record.get("schema_version")) is not int
-            or record["schema_version"] != 1
-            or record.get("run_id") != run_id
-        ):
+        if not readable_schema(record) or record.get("run_id") != run_id:
             raise ValueError("invalid or unsupported run record")
         require_owner(record.get("session"), session, f"run {run_id}")
         if record.get("status") != "running":
@@ -99,17 +127,31 @@ def run_workflow[Review: (str, WorkerReview)](
     provider: str = "demo", prelude: dict[str, object] | None = None,
     session: str | None = None,
 ) -> dict[str, object]:
+    return run_steps(
+        task, state_dir, (("plan", plan), ("review", review), ("synthesize", synthesize)),
+        details=details, provider=provider, prelude=prelude, session=session,
+    )
+
+
+def run_steps(
+    task: str, state_dir: Path, steps: Sequence[Step], *, pattern: str = "review",
+    details: Callable[[], dict[str, object]] | None = None,
+    provider: str = "demo", prelude: dict[str, object] | None = None,
+    session: str | None = None,
+) -> dict[str, object]:
+    """Start a run of the pattern's stages. Each stage gets the previous stage's output."""
+    _require_steps(pattern, steps)
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     run_id = str(uuid4())
     path = record_path(state_dir, run_id)
-    record = _new_record(run_id, task, provider)
+    record = _new_record(run_id, task, provider, pattern)
     if session is not None:
         record["session"] = session
     if prelude:
         record.update(prelude)
     with _run_lock(path, create=True):
         save(path, record)
-        return _advance(path, record, task, plan, review, synthesize, details)
+        return _advance(path, record, task, steps, details)
 
 
 def continue_workflow[Review: (str, WorkerReview)](
@@ -119,17 +161,26 @@ def continue_workflow[Review: (str, WorkerReview)](
     session: str | None = None,
 ) -> dict[str, object]:
     """Finish an interrupted, abandoned, or usage-failed run from its saved stages."""
+    return continue_steps(
+        state_dir, run_id, (("plan", plan), ("review", review), ("synthesize", synthesize)),
+        details=details, session=session,
+    )
+
+
+def continue_steps(
+    state_dir: Path, run_id: str, steps: Sequence[Step],
+    *, details: Callable[[], dict[str, object]] | None = None,
+    session: str | None = None,
+) -> dict[str, object]:
+    """Continue a stopped run of any pattern from its last finished stage."""
     path = record_path(state_dir, run_id)
     with _run_lock(path, create=False):
         record = json.loads(path.read_text(encoding="utf-8"))
-        if (
-            not isinstance(record, dict)
-            or type(record.get("schema_version")) is not int
-            or record["schema_version"] != 1
-            or record.get("run_id") != run_id
-        ):
+        if not readable_schema(record) or record.get("run_id") != run_id:
             raise ValueError("invalid or unsupported run record")
         require_owner(record.get("session"), session, f"run {run_id}")
+        pattern = record_pattern(record)
+        _require_steps(pattern, steps)
         status = record.get("status")
         if status == "completed":
             raise ValueError("a completed run cannot be resumed")
@@ -140,25 +191,32 @@ def continue_workflow[Review: (str, WorkerReview)](
         task = record.get("task")
         if not isinstance(task, str) or not task.strip():
             raise ValueError("run has no saved task")
+        names = PATTERN_STAGES[pattern]
         outputs = record.get("stage_outputs")
         if not isinstance(outputs, dict):
-            outputs = _outputs_from_stages(record)
+            outputs = _outputs_from_stages(record, names)
             record["stage_outputs"] = outputs
-        _require_saved_outputs(outputs)
+        _require_saved_outputs(outputs, names)
         record["status"] = "running"
         record.pop("error", None)
         save(path, record)
-        return _advance(path, record, task, plan, review, synthesize, details)
+        return _advance(path, record, task, steps, details)
 
 
-def _new_record(run_id: str, task: str, provider: str) -> dict[str, object]:
+def _require_steps(pattern: str, steps: Sequence[Step]) -> None:
+    if pattern not in PATTERN_STAGES or tuple(name for name, _ in steps) != PATTERN_STAGES[pattern]:
+        raise ValueError(f"the stages do not match the {pattern} pattern")
+
+
+def _new_record(run_id: str, task: str, provider: str, pattern: str) -> dict[str, object]:
     return {
-        "schema_version": 1,
+        "schema_version": SCHEMA_VERSION,
         "run_id": run_id,
+        "pattern": pattern,
         "task": task,
         "provider": provider,
         "status": "running",
-        "stage": "plan",
+        "stage": PATTERN_STAGES[pattern][0],
         "stage_outputs": {},
         "usage": {
             "provenance": "unknown",
@@ -168,10 +226,10 @@ def _new_record(run_id: str, task: str, provider: str) -> dict[str, object]:
     }
 
 
-def _require_saved_outputs(outputs: dict[str, object]) -> None:
+def _require_saved_outputs(outputs: dict[str, object], names: tuple[str, ...]) -> None:
     """Reject a resume payload before the saved status is replaced."""
     for name, saved in outputs.items():
-        if name not in STAGES:
+        if name not in names:
             raise ValueError("invalid stage output")
         if isinstance(saved, dict):
             if name != "review":
@@ -181,21 +239,20 @@ def _require_saved_outputs(outputs: dict[str, object]) -> None:
             raise ValueError("invalid stage output")
 
 
-def _outputs_from_stages(record: dict[str, object]) -> dict[str, object]:
+def _outputs_from_stages(record: dict[str, object], names: tuple[str, ...]) -> dict[str, object]:
     stages = record.get("stages")
     outputs: dict[str, object] = {}
     if not isinstance(stages, dict):
         return outputs
-    for name in STAGES:
+    for name in names:
         stage = stages.get(name)
         if isinstance(stage, dict) and isinstance(stage.get("text"), str):
             outputs[name] = stage["text"]
     return outputs
 
 
-def _advance[Review: (str, WorkerReview)](
-    path: Path, record: dict[str, object], task: str,
-    plan: Callable[[str], str], review: Callable[[str], Review], synthesize: Callable[[Review], str],
+def _advance(
+    path: Path, record: dict[str, object], task: str, steps: Sequence[Step],
     details: Callable[[], dict[str, object]] | None,
 ) -> dict[str, object]:
     outputs = record.get("stage_outputs")
@@ -217,7 +274,7 @@ def _advance[Review: (str, WorkerReview)](
 
     value: str | WorkerReview = task
     worker_review = None
-    for name, stage in (("plan", plan), ("review", review), ("synthesize", synthesize)):
+    for name, stage in steps:
         if name in outputs:
             saved = outputs[name]
             if isinstance(saved, dict):
@@ -253,7 +310,7 @@ def _advance[Review: (str, WorkerReview)](
             save(path, record)
     if worker_review is not None:
         record["worker_review"] = worker_review
-    checkpoint(status="completed", stage="synthesize", result=value)
+    checkpoint(status="completed", stage=steps[-1][0], result=value)
     return record
 
 

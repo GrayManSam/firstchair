@@ -6,10 +6,10 @@ import stat
 from pathlib import Path
 
 from .sessions import SESSION_PATTERN
-from .workflow import record_path
+from .workflow import PATTERN_STAGES, READABLE_SCHEMAS, record_path
 
 _STATUSES = ("running", "completed", "failed", "interrupted")
-_STAGES = ("plan", "review", "synthesize")
+_STAGES = frozenset(name for names in PATTERN_STAGES.values() for name in names)
 
 
 def _read_summary(path: Path) -> dict[str, str] | None:
@@ -30,13 +30,16 @@ def _read_summary(path: Path) -> dict[str, str] | None:
     if (
         not isinstance(record, dict)
         or type(record.get("schema_version")) is not int
-        or record["schema_version"] != 1
+        or record["schema_version"] not in READABLE_SCHEMAS
         or record.get("run_id") != run_id
         or record.get("status") not in _STATUSES
-        or record.get("stage") not in _STAGES
+        or record.get("pattern", "review") not in PATTERN_STAGES
+        or record.get("stage") not in PATTERN_STAGES[record.get("pattern", "review")]
     ):
         return None
     summary = {"run_id": run_id, "status": record["status"], "stage": record["stage"]}
+    if "pattern" in record:
+        summary["pattern"] = record["pattern"]
     owner = record.get("session")
     if isinstance(owner, str) and SESSION_PATTERN.fullmatch(owner):
         summary["session"] = owner

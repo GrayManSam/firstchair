@@ -108,6 +108,7 @@ class Run:
     status: str
     stage: str
     session: str | None
+    pattern: str | None = None
 
 
 @dataclass(frozen=True)
@@ -416,7 +417,7 @@ def read_runs(project: str, root: Path) -> list[Run]:
     from ..state_listing import list_runs
 
     return [
-        Run(project, item["run_id"], item["status"], item["stage"], item.get("session"))
+        Run(project, item["run_id"], item["status"], item["stage"], item.get("session"), item.get("pattern"))
         for item in list_runs(root / STATE_DIR)
     ]
 

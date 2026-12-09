@@ -83,7 +83,7 @@ run_workflow("synthetic task", Path(sys.argv[1]), str, lambda _: input(), str)
                 recover_workflow(state_dir, run_id)
             self.assertEqual(json.loads(path.read_text(encoding="utf-8")), legacy)
 
-            unsupported = dict(legacy, schema_version=2)
+            unsupported = dict(legacy, schema_version=3)
             save(path, unsupported)
             path.with_suffix(".lock").touch()
             with self.assertRaisesRegex(ValueError, "unsupported run record"):

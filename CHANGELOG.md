@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- Run patterns, inspired by GitHub Copilot Fusion's per-turn plans:
+  `firstchair run --pattern review|single|cascade|critique`. `review` (plan,
+  review, answer) stays the default and behaves as before. `single` answers
+  in one stage. `cascade` has a drafter answer, a read-only judge
+  (`--judge`, default the reviewer) score the draft as strict JSON
+  `{"score": 1-5, "reason": ...}`, and below `--accept-score` (default 3)
+  `--escalate` repairs the draft using the judge's reason. A judge reply
+  that isn't valid JSON gets one retry, then fails the run with
+  `invalid_judge_verdict`; it is never taken as an accept. `critique` has
+  the lead draft, up to three `--critic` seats review it in parallel, and the
+  lead revise with every critique. A critic or judge from the drafter's own
+  provider is allowed, with a warning saved in the record.
+- `--effort-preset standard|high|max` picks `single`, `cascade` or
+  `critique` and fills the seats you didn't name from the assistants that
+  are installed and pass the version check, preferring other vendors for
+  the judge and critics. `max` takes up to three critics. Explicit flags
+  override the preset, and `--dry-run` shows the resolved pattern, every
+  seat and why it was chosen.
+- Fallback, account rotation and the consent rules apply to every new
+  stage. A judge, critic or escalation seat that runs out of usage hands its
+  stage to another seat, preferring one from another vendor than the
+  drafter.
+- Every stage in a run record now also saves the model (when the CLI
+  reports it), its start time and its duration. Cascade runs save the
+  score, the reason and the decision under `cascade`.
+- Run records are schema version 2, with a `pattern` field. Version 1
+  records still list, show and resume as `review` runs. `firstchair runs`
+  and the console's runs list show the pattern and the new stage names, and
+  `resume` continues every pattern from its last finished stage without
+  asking a finished critic again.
+- README: "Patterns and presets" under "Get a reviewed answer", and a new
+  "Firstchair and Copilot Fusion" section.
+
 ## 0.1.0a9
 
 - Copilot Fusion, GitHub's server-side multi-model router, for Copilot
