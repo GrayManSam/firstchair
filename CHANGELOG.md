@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0a7
+
 - Consent questions: when a CLI stops to ask the user something (Claude
   Code 2.1.340's "Continue this session as …" account dialog, or a terms or
   account screen another CLI may add), Firstchair never answers it. Workers
