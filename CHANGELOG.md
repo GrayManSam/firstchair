@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0a6
+
 - `firstchair auth watch`: an auto-switch engine for Codex, Grok and
   Copilot, like `cswap auto` for Claude. It reads real usage, scores every
   named sign-in (quota left per hour until reset), and switches the default
