@@ -145,7 +145,7 @@ class AuthUseTests(unittest.TestCase):
                                    "reverted": False, "staleRunning": 0, "running": 0})
         self.assertIsInstance(last.pop("at"), int)
         self.assertEqual(last, {"profile": "home", "email": "home@example.com",
-                                "previous": {"profile": "work", "email": "work@example.com"}, "stale": []})
+                                "previous": {"profile": "work", "email": "work@example.com"}, "stale": [], "source": "user"})
         self.assertPrivate(self.root / "codex/.last-use.json")
         # The lock and backup do not show up as profiles.
         code, payload, _ = self.run_cli("list")
@@ -257,8 +257,31 @@ class AuthUseTests(unittest.TestCase):
         self.assertEqual(default.read_bytes(), solo.read_bytes())
         self.assertPrivate(default)
 
+    def test_a_switch_waits_for_the_cli_refresh_lock_and_leaves_its_file_alone(self):
+        import fcntl
+        import threading
+
+        self.profile("grok", "work", grok_auth(("u-w", "work@example.com")))
+        self.profile("grok", "home", grok_auth(("u-h", "home@example.com")))
+        self.default("grok", grok_auth(("u-h", "home@example.com")))
+        lock = self.grok_home / "auth.json.lock"
+        lock.write_text("4242\n")
+        handle = os.open(lock, os.O_RDWR)
+        self.addCleanup(os.close, handle)
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        with patch("firstchair.accounts.REFRESH_LOCK_WAIT_S", 0.3):
+            code, _, err = self.run_cli("use", "grok", "work")
+        self.assertEqual(code, 2)
+        self.assertIn("refreshing its sign-in", err)
+        self.assertIn(b"u-h", (self.grok_home / "auth.json").read_bytes())  # Nothing moved.
+        # Released mid-wait (a refresh finishing), the switch goes through.
+        threading.Timer(0.2, fcntl.flock, (handle, fcntl.LOCK_UN)).start()
+        code, payload, _ = self.run_cli("use", "grok", "work")
+        self.assertEqual((code, payload["profile"]), (0, "work"))
+        self.assertEqual(lock.read_text(), "4242\n")
+
     def test_unsupported_providers_are_refused(self):
-        for provider, hint in (("claude", "cswap"), ("copilot", "codex and grok"), ("agy", "codex and grok")):
+        for provider, hint in (("claude", "cswap"), ("agy", "codex, grok and copilot")):
             for argv in (("use", provider, "work"), ("current", provider)):
                 code, _, err = self.run_cli(*argv)
                 self.assertEqual(code, 2)
@@ -583,6 +606,114 @@ class AuthUseTests(unittest.TestCase):
             code, _, err = self.run_cli("use", "codex", "work")
         self.assertEqual(code, 2)
         self.assertIn("unset it", err)
+
+
+def copilot_config(*logins: str, last: str | None = None, extra: dict | None = None) -> bytes:
+    """A Copilot config.json, with the comment header Copilot writes."""
+    users = [{"host": "https://github.com", "login": login, "kind": "githubDotCom"} for login in logins]
+    chosen = next((u for u in users if u["login"] == last), users[0] if users else None)
+    body = {"firstLaunchAt": "2026-11-08T00:00:00Z", "loggedInUsers": users, **(extra or {})}
+    if chosen:
+        body["lastLoggedInUser"] = chosen
+    return b"// User settings belong in settings.json.\n// This file is managed automatically.\n" + json.dumps(body).encode()
+
+
+@unittest.skipUnless(hasattr(os, "getuid"), "POSIX account permissions")
+class CopilotUseTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        base = Path(folder.name)
+        self.state = base / "state"
+        self.state.mkdir(mode=0o700)
+        self.home = base / "home/.copilot"
+        environment = patch.dict(os.environ, {
+            "HOME": str(base / "home"), "XDG_STATE_HOME": str(self.state), "COPILOT_HOME": str(self.home),
+        })
+        environment.start()
+        self.addCleanup(environment.stop)
+        for name in ("running_sessions", "calling_sessions"):
+            patcher = patch(f"firstchair.accounts.{name}", return_value=[])
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def profile(self, name: str, data: bytes) -> Path:
+        path = profile_home("copilot", name, create=True) / "config.json"
+        path.write_bytes(data)
+        return path
+
+    def run_cli(self, *argv: str) -> tuple[int, dict, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(["auth", *argv])
+        return code, json.loads(out.getvalue()) if out.getvalue() else {}, err.getvalue()
+
+    def test_use_points_the_default_at_the_profile_user_and_keeps_the_rest(self):
+        self.profile("work", copilot_config("work-user"))
+        self.profile("home", copilot_config("home-user"))
+        self.home.mkdir(parents=True)
+        default = self.home / "config.json"
+        default.write_bytes(copilot_config("home-user", extra={"banner": "never"}))
+        code, payload, _ = self.run_cli("use", "copilot", "work")
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["previous"]["profile"], "home")
+        self.assertFalse(payload["already"])
+        text = default.read_bytes()
+        self.assertTrue(text.startswith(b"// User settings"))
+        from firstchair.accounts import split_jsonc
+
+        config = split_jsonc(text)[1]
+        self.assertEqual(config["lastLoggedInUser"]["login"], "work-user")
+        self.assertEqual(sorted(u["login"] for u in config["loggedInUsers"]), ["home-user", "work-user"])
+        self.assertEqual(config["banner"], "never")
+        self.assertEqual(default.stat().st_mode & 0o777, 0o600)
+        record = json.loads((self.state / "firstchair/accounts/copilot/.last-use.json").read_text())
+        self.assertEqual((record["source"], record["profile"]), ("user", "work"))
+        from firstchair.accounts import use_signin
+
+        use_signin("copilot", "home", None, source="auto", reason="work: active over 5h line")
+        record = json.loads((self.state / "firstchair/accounts/copilot/.last-use.json").read_text())
+        self.assertEqual((record["source"], record["reason"]), ("auto", "work: active over 5h line"))
+        self.run_cli("use", "copilot", "work")
+        code, current, _ = self.run_cli("current", "copilot")
+        self.assertEqual((code, current["profile"], current["email"]), (0, "work", "work-user"))
+        code, again, _ = self.run_cli("use", "copilot", "work")
+        self.assertTrue(again["already"])
+
+    def test_an_unknown_default_needs_save_current(self):
+        self.profile("work", copilot_config("work-user"))
+        self.home.mkdir(parents=True)
+        (self.home / "config.json").write_bytes(copilot_config("stranger"))
+        code, _, err = self.run_cli("use", "copilot", "work")
+        self.assertEqual(code, 2)
+        self.assertIn("--save-current", err)
+        code, payload, _ = self.run_cli("use", "copilot", "work", "--save-current", "stranger")
+        self.assertEqual((code, payload["previous"]["profile"]), (0, "stranger"))
+        code, listed, _ = self.run_cli("list")
+        self.assertIn({"provider": "copilot", "profile": "stranger"}, listed["profiles"])
+
+    def test_a_profile_without_a_user_is_refused_and_nothing_is_written(self):
+        self.profile("empty", b"// nothing\n{}")
+        code, _, err = self.run_cli("use", "copilot", "empty")
+        self.assertEqual(code, 2)
+        self.assertIn("no signed-in copilot user", err)
+        self.assertFalse((self.home / "config.json").exists())
+
+    def test_a_plain_text_token_moves_with_its_user(self):
+        self.profile("work", copilot_config("work-user", extra={"copilotTokens": {"https://github.com:work-user": "T"}}))
+        self.run_cli("use", "copilot", "work")
+        from firstchair.accounts import split_jsonc
+
+        config = split_jsonc((self.home / "config.json").read_bytes())[1]
+        self.assertEqual(config["copilotTokens"], {"https://github.com:work-user": "T"})
+
+    def test_sessions_on_copilot_are_found_through_node(self):
+        from firstchair.accounts import _is_provider_command
+
+        loader = "/x/lib/node_modules/@github/copilot/npm-loader.js"
+        self.assertTrue(_is_provider_command("copilot", ["node", loader], "/usr/bin/node"))
+        self.assertFalse(_is_provider_command("copilot", ["node", "/x/other.js"], "/usr/bin/node"))
+
 
 
 if __name__ == "__main__":

@@ -62,7 +62,7 @@ without it.
 
 ```sh
 fchair                 # or just: firstchair
-fchair scores          # open straight to scores, workers, accounts or runs
+fchair scores          # open straight to scores, workers, accounts, runs or switch
 fchair --repo ../api   # also watch another checkout
 fchair --no-mouse      # leave clicks to tmux or another multiplexer
 ```
@@ -92,6 +92,7 @@ The menu below opens full views and the things the console can do:
 | Resume a score | Continues a score whose conductor died, without re-running completed parts |
 | Clear a cooldown | Lets a resting account be used again |
 | Refresh usage | Reads every account's real usage again. No prompt is sent |
+| Auto-switch (`u`) | The switch engine live, laid out like cswap's dashboard: each provider's active account with its usage bars, LIVE or DRY-RUN, every account's score and why it can't take over, tokens and prompts this computer sent per account, and the engine's decision log scrolling below. `l` goes live (asks first), `t` sets the threshold, `b` the strategy, `g` starts or stops the engine, `f` polls now |
 | Check providers | Runs `doctor` again |
 
 Work the console starts runs as a normal `firstchair` process in the
@@ -287,9 +288,10 @@ it runs out of usage or its sign-in is refused. Signing it in again with
 `firstchair auth login` ends that rest. The console shows the
 same thing as bars, with the switch point marked.
 
-**Default sign-in.** Plain `codex` and `grok` use their default home
-(`$CODEX_HOME` or `~/.codex`, `$GROK_HOME` or `~/.grok`). To make a named
-sign-in the default one, as `cswap switch` does for Claude:
+**Default sign-in.** Plain `codex`, `grok` and `copilot` use their default
+home (`$CODEX_HOME` or `~/.codex`, `$GROK_HOME` or `~/.grok`,
+`$COPILOT_HOME` or `~/.copilot`). To make a named sign-in the default one,
+as `cswap switch` does for Claude:
 
 ```sh
 firstchair auth current codex
@@ -302,17 +304,31 @@ profile holds is refused; pass `--save-current NAME` to keep it as a new
 profile. The replaced file is also kept once, as `.last-default.json` in
 the provider's profile folder.
 
-A Codex or Grok session already running on the default sign-in keeps its
-old account in memory and may write its tokens back when it refreshes,
-undoing the switch. `auth use` still switches, so a terminal you keep open
-doesn't stop you, but it lists those sessions' PIDs and records them.
-Restart them when convenient; `--strict` refuses instead. `auth current`
+Copilot keeps its GitHub logins in `config.json` and their tokens in the
+system keyring, so for Copilot `auth use` only points `lastLoggedInUser` at
+the profile's login and keeps everything else in the file.
+
+A switch never interrupts a session that is already working:
+
+- **Grok** re-reads `~/.grok/auth.json` before its next request, so an open
+  Grok session moves to the new account mid-conversation, as Claude Code
+  does under cswap.
+- **Codex** keeps its sign-in in memory and re-reads the file only to
+  refresh a token (they last 10 days), adopting it only within the same
+  ChatGPT workspace. An open Codex session finishes on the old account; a
+  new one, or `codex resume --last`, uses the new account.
+- **Copilot** is treated like Codex.
+
+`auth use` holds the provider's own refresh lock (`auth.json.lock`) while it
+switches, so a refresh running at that moment can't write the old account
+back over the new one. It lists the sessions on the old sign-in and records
+them; `--strict` refuses instead. `auth current`
 shows the last switch and reports `"reverted": true` when the default has
 gone back to the previous account while one of those sessions still runs.
 Signing back in yourself after they exit is not a revert. (With no session
 list on this platform, the account alone decides.) Running `auth use` again
 repairs a revert: the written-back account is saved into its own profile
-and the chosen one is put back. `auth sync codex|grok` saves the default
+and the chosen one is put back. `auth sync codex|grok|copilot` saves the default
 sign-in's current tokens into its profile; run often (Lockstep runs it
 whenever the file changes), it keeps the window in which a write-back can
 lose a newer token small.
@@ -324,6 +340,37 @@ login has the newer tokens (Codex's own `last_refresh`, then file dates) is
 kept, and a copy that is not kept is saved beside it as `.replaced-*.json`
 (the five newest), so no refresh token is dropped. A default `auth.json`
 that is a symbolic link is refused, since a switch would replace it.
+
+**Auto-switch.** `firstchair auth watch` does for Codex, Grok and Copilot
+what `cswap auto` does for Claude. Every minute it reads the default
+sign-in and the real usage of every named sign-in, gives each a score (the
+quota it has left per hour until that quota resets, on its tightest window,
+times its weight, times 1000) and decides:
+
+- The active account reached the threshold (default 70%) on any window, or
+  was refused: move to the best ready account.
+- Strategy `balance` (the default): also move when another account scores
+  at least the margin (25%) higher, at most once per dwell time (5
+  minutes). For Grok, whose open sessions would move along, this waits
+  until no Grok session is running.
+
+```sh
+firstchair auth watch                 # dry-run: log what it would do, change nothing
+firstchair auth watch --live          # switch (saved; the console's l does the same)
+firstchair auth watch --start         # run it in the background; --stop ends it
+firstchair auth watch --status        # the latest reading of every provider, as JSON
+firstchair auth watch --threshold 80 --strategy threshold --weight codex:personal=2
+firstchair auth watch --service       # a systemd user unit that keeps it running
+```
+
+It starts in dry-run. Every switch goes through `auth use`, so the replaced
+sign-in's tokens are saved first and `.last-use.json` records it with
+`"source": "auto"` and the reason (Lockstep reads this, so it never mistakes
+an automatic switch for a stale terminal). An account it switched to is
+held for the dwell time unless the active one is used up, so a browser that
+follows the CLI isn't reloaded over and over. Its log, state and settings
+live in `~/.local/state/firstchair/switch/`. The console's Switch screen
+(`u`) shows them live. More in [docs/auto-switch.md](docs/auto-switch.md).
 
 **claude-swap.** If you keep several Claude logins in
 [claude-swap](https://github.com/realiti4/claude-swap) 1.2.0 or newer, set
@@ -378,7 +425,8 @@ Report security problems through the [security policy](SECURITY.md).
 | `firstchair conduct plan\|run\|status\|cancel\|resume` | A score of several workers, or a preset such as `build-review-fix` |
 | `firstchair stats` | How each provider, model and effort did, by kind of work |
 | `firstchair bench plan\|run` | Measure seats on fixed tasks with hidden tests (uses real quota) |
-| `firstchair auth login\|check\|list\|use\|current\|usage\|clear-cooldown` | Named sign-ins, the default sign-in, and their usage |
+| `firstchair auth login\|check\|list\|use\|current\|sync\|usage\|clear-cooldown` | Named sign-ins, the default sign-in, and their usage |
+| `firstchair auth watch` | Auto-switch the default Codex, Grok and Copilot sign-in on real usage |
 
 Every command takes `--help`. Commands print JSON, so scripts and agent
 sessions can read them.
@@ -392,6 +440,7 @@ sessions can read them.
 | Worker worktrees | `~/.cache/firstchair/worktrees/PROJECT/` |
 | Named sign-ins and the usage ledger | `~/.local/state/firstchair/` |
 | Console settings, logs and replies of work it started | `~/.local/state/firstchair/console/`, readable only by you |
+| The auto-switch engine's settings, state and decision log | `~/.local/state/firstchair/switch/`, readable only by you |
 
 ## Development
 

@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- `firstchair auth watch`: an auto-switch engine for Codex, Grok and
+  Copilot, like `cswap auto` for Claude. It reads real usage, scores every
+  named sign-in (quota left per hour until reset), and switches the default
+  sign-in through `auth use` when the active one crosses the threshold, or,
+  with the balance strategy, when another scores clearly higher. Dry-run by
+  default; `--live`, `--start`, `--stop`, `--status`, `--service`.
+- The console's new Switch screen (`u`, or `fchair switch`) shows it live,
+  laid out like cswap's dashboard: usage bars, LIVE or DRY-RUN, scores,
+  tokens and prompts per account from the local session logs, and the
+  decision log.
+- `auth use`, `auth current` and `auth sync` support Copilot: a switch
+  points `config.json`'s `lastLoggedInUser` at the profile's GitHub login.
+- `auth use` holds the provider's own refresh lock (`auth.json.lock`) while
+  it switches, so a running session's token refresh can't write the old
+  account back mid-switch. Grok picks up the new account on its next
+  request; open Codex and Copilot sessions finish on the old one.
+- `.last-use.json` records `"source": "user"|"auto"` and, for automatic
+  switches, a `"reason"`.
+- Grok usage reads work again with Grok Build 1.0.77, which asks to trust a
+  new folder: the reader now runs in one fixed, trusted, empty folder.
+
 ## 0.1.0a5
 
 - `auth use` no longer loses a refresh token that Codex or Grok rotates

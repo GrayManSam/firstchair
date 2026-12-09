@@ -315,6 +315,11 @@ _GROK_WINDOW = re.compile(
 _GROK_MINUTES = {"weekly": 7 * 1440, "daily": 1440, "monthly": 30 * 1440, "hourly": 60}
 _GROK_METER = re.compile(r"\d+(?:\.\d+)?[KM]? / \d+(?:\.\d+)?[KM]")
 _GROK_ARGS = ("--no-auto-update", "--no-alt-screen", "--minimal", "--disable-web-search", "--no-subagents")
+# Grok Build 1.0.77 asks whether to trust a folder it hasn't seen, so the reader
+# runs in one fixed empty folder, trusted the first time, instead of a new
+# temporary folder that would ask (and be remembered) on every read.
+GROK_PROBE_FOLDER = "grok-usage-probe"
+_GROK_TRUST = "Do you trust the contents of this directory"
 
 
 def _grok_reset(text: str, now: float) -> int | None:
@@ -376,7 +381,7 @@ def _forget_grok_session(env: dict[str, str], folder: str) -> None:
 
     home = Path(env.get("GROK_HOME") or Path(env.get("HOME", str(Path.home()))) / ".grok")
     sessions = home / "sessions"
-    if not Path(folder).name.startswith("firstchair-tty-"):
+    if not (Path(folder).name.startswith("firstchair-tty-") or Path(folder).name == GROK_PROBE_FOLDER):
         return
     # Grok files the session under the folder's real path: on macOS the temporary
     # /var/folders/... is /private/var/folders/..., so try both spellings.
@@ -397,6 +402,8 @@ def read_grok_quota(executable: str, env: dict[str, str], *, timeout: float = 45
             ready=lambda text: "❯" in text and ("/help" in text or bool(_GROK_METER.search(text))),
             answered=lambda text: "Resets:" in text or "Next reset:" in text,
             timeout=timeout,
+            cwd=probe_folder(GROK_PROBE_FOLDER),
+            respond=((_GROK_TRUST, (b"y",)),),
             after=lambda folder: _forget_grok_session(env, folder),
         )
     except ProbeError:

@@ -457,3 +457,188 @@ def setup_line(status: object, in_team: bool, palette: Palette) -> Text:
     if status.detail:
         text.append(f" · {status.detail}", style=palette.muted)
     return text
+
+
+# -- the auto-switch screen (cswap's dashboard, for Codex, Grok and Copilot) -------------
+
+
+def _clock(moment: float) -> str:
+    return time.strftime("%H:%M", time.localtime(moment))
+
+
+def _pct(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def switch_header(provider: str, block: dict, settings: dict, width: int, palette: Palette, now: float) -> Text:
+    """One provider's active account with a bar per usage window, cswap-style."""
+    from ..switcher import HOT_RELOAD, window_label
+
+    text = Text(no_wrap=True, overflow="ellipsis")
+    text.append(f"{provider:<8}", style=f"bold {provider_style(provider, palette)}")
+    if block.get("error"):
+        return text.append(f"⚠ {block['error']}", style=palette.warn)
+    accounts = [a for a in block.get("accounts") or [] if isinstance(a, dict)]
+    active_name = block.get("active")
+    if not accounts:
+        return text.append(str(block.get("decision") or "no named sign-ins"), style=palette.muted)
+    active = next((a for a in accounts if a.get("profile") == active_name), None)
+    text.append(str(active_name or "default (no profile)"), style=palette.foreground)
+    text.append("  ● active" if active is not None else "", style=palette.accent)
+    running = block.get("running")
+    if isinstance(running, int) and running:
+        moves = "move with a switch" if provider in HOT_RELOAD else "keep their account until they end"
+        text.append(f"  · {running} open session{'s' if running != 1 else ''} ({moves})", style=palette.muted)
+    threshold = float(settings.get("threshold", 70))
+    bar_width = max(10, min(40, width - 48))
+    for used, minutes, resets_at in (active or {}).get("windows") or []:
+        used = _pct(used)
+        text.append(f"\n         {window_label(minutes if isinstance(minutes, int) else None):>3} ", style=palette.muted)
+        text.append(bar(used, bar_width, palette, tick=threshold))
+        text.append(f" {used if used is not None else '?':>3}%", style=palette.severity(used, threshold))
+        if isinstance(resets_at, (int, float)) and resets_at > now:
+            text.append(f"  resets {format_duration(resets_at - now)} · {_clock(resets_at)}", style=palette.muted)
+    if active is not None and not active.get("windows"):
+        text.append("\n         usage not read yet", style=palette.muted)
+    return text
+
+
+def switch_mode_line(settings: dict, pid: int | None, palette: Palette) -> Text:
+    text = Text(no_wrap=True, overflow="ellipsis")
+    live = bool(settings.get("live"))
+    text.append(" LIVE " if live else " DRY-RUN ", style=f"bold {palette.accent if live else palette.warn} reverse")
+    text.append("  auto-switch", style=palette.foreground)
+    text.append(f" · threshold {settings.get('threshold')}% · poll every {settings.get('poll_seconds')}s · ",
+                style=palette.muted)
+    text.append(f"strategy {settings.get('strategy')}", style=palette.accent)
+    text.append(f" (margin {settings.get('margin')}%, dwell {int(settings.get('dwell_seconds', 0)) // 60}m)",
+                style=palette.muted)
+    text.append("  ·  ")
+    if pid:
+        text.append(f"engine running (PID {pid})", style=palette.ok)
+    else:
+        text.append("engine stopped · g starts it", style=palette.crit)
+    return text
+
+
+def balance_table(provider: str, block: dict, settings: dict, palette: Palette, now: float) -> Text:
+    """Every account of a provider with its score and why it can't take over."""
+    from ..switcher import window_label
+
+    text = Text(no_wrap=True, overflow="ellipsis")
+    accounts = [a for a in block.get("accounts") or [] if isinstance(a, dict)]
+    if not accounts:
+        return text
+    active = next((a for a in accounts if a.get("profile") == block.get("active")), None)
+    margin = int(settings.get("margin", 25))
+    text.append(f"{provider} balance (score = weighted quota/h left ×1000)", style=palette.muted)
+    if active is not None and isinstance(active.get("score"), (int, float)) and settings.get("strategy") == "balance":
+        text.append(f"  moves at ≥ {active['score'] * (1 + margin / 100):.1f}", style=palette.muted)
+    name_width = min(24, max(len(str(a.get("profile"))) for a in accounts))
+    for account in accounts:
+        is_active = account is active
+        text.append("\n ")
+        text.append("●" if is_active else " ", style=palette.accent)
+        text.append(f"{account.get('profile')!s:<{name_width}}",
+                    style=f"bold {palette.accent}" if is_active else palette.foreground)
+        text.append(f"  w{account.get('weight', 1)}", style=palette.muted)
+        value = account.get("score")
+        text.append("  score ", style=palette.muted)
+        text.append(f"{value:6.1f}" if isinstance(value, (int, float)) else "     -", style=palette.foreground)
+        windows = [w for w in account.get("windows") or [] if isinstance(w, list) and len(w) == 3]
+        if windows:
+            tight = max(windows, key=lambda w: _pct(w[0]) or 0)
+            left = f"/{format_duration(tight[2] - now)}" if isinstance(tight[2], (int, float)) and tight[2] > now else ""
+            label = window_label(tight[1] if isinstance(tight[1], int) else None)
+            text.append(f"  [{label} {_pct(tight[0])}%{left}]", style=palette.muted)
+        flag = account.get("flag")
+        if flag:
+            text.append(f"  {flag}", style=palette.crit if str(flag).startswith(("over", "refused")) else palette.warn)
+        observed = account.get("observed_at")
+        if isinstance(observed, (int, float)) and now - observed > 900:
+            text.append(f"  read {format_ago(observed, now)}", style=palette.muted)
+    return text
+
+
+def activity_block(provider: str, data: dict, palette: Palette, now: float) -> Text:
+    """Tokens and prompts this computer sent through each account, and the newest prompts."""
+    text = Text(no_wrap=True, overflow="ellipsis")
+    if not isinstance(data, dict):
+        return text
+    hour, today, last = data.get("hour") or {}, data.get("today") or {}, data.get("last") or []
+    if not today and not last:
+        return text
+    tokens = provider != "grok"  # Grok's logs hold prompts, not token counts.
+    text.append(f"{provider} on this computer   " + ("sent      recv  " if tokens else "") + "prompts",
+                style=palette.muted)
+    for label, rows in (("last hour", hour), ("today", today)):
+        for i, (profile, counts) in enumerate(sorted(rows.items(), key=lambda kv: -kv[1][0] - kv[1][2])):
+            text.append(f"\n  {label if i == 0 else '':<10}", style=palette.muted)
+            text.append(f"{profile:<14.14}", style=palette.foreground)
+            if tokens:
+                text.append(f"{format_tokens(counts[0]):>8}  {format_tokens(counts[1]):>8}", style=palette.foreground)
+            text.append(f"{counts[2]:>7}", style=palette.foreground)
+    if last:
+        text.append("\n  last prompts", style=palette.muted)
+        for group in last[:4]:
+            if not isinstance(group, dict) or not isinstance(group.get("at"), (int, float)):
+                continue
+            text.append(f"\n   {_clock(group['at'])} ", style=palette.muted)
+            text.append(f"{group.get('profile')!s:<14.14} ", style=palette.foreground)
+            text.append(f"{group.get('model') or '-'!s:<14.14}", style=palette.muted)
+            if tokens:
+                text.append(f" {group.get('calls', 0):>3} calls  sent {format_tokens(group.get('sent') or 0):>7}"
+                            f"  recv {format_tokens(group.get('recv') or 0):>7}", style=palette.foreground)
+    return text
+
+
+def switch_panel(view: dict, width: int, palette: Palette) -> Text:
+    """The top of the Switch screen: providers, mode, balance, activity."""
+    state, settings = view.get("state") or {}, view.get("settings") or {}
+    now = time.time()
+    providers = state.get("providers") if isinstance(state.get("providers"), dict) else {}
+    activity = state.get("activity") if isinstance(state.get("activity"), dict) else {}
+    watched = [p for p in settings.get("providers", ()) if isinstance(p, str)]
+    blocks: list[Text] = []
+    for provider in watched:
+        blocks.append(switch_header(provider, providers.get(provider) or {"decision": "not read yet"},
+                                    settings, width, palette, now))
+    blocks.append(switch_mode_line(settings, view.get("pid"), palette))
+    at = state.get("at")
+    if isinstance(at, (int, float)):
+        stale = view.get("pid") and now - at > float(settings.get("poll_seconds", 60)) * 3 + 60
+        blocks[-1].append(f"  · last poll {format_ago(at, now)}", style=palette.warn if stale else palette.muted)
+    for provider in watched:
+        table = balance_table(provider, providers.get(provider) or {}, settings, palette, now)
+        if table.plain:
+            blocks.append(table)
+    for provider in watched:
+        block = activity_block(provider, activity.get(provider) or {}, palette, now)
+        if block.plain:
+            blocks.append(block)
+    blocks.append(Text("claude   switched by cswap (run cswap to watch it)", style=palette.muted))
+    text = Text()
+    for i, block in enumerate(blocks):
+        if i:
+            text.append("\n\n")
+        text.append(block)
+    return text
+
+
+EVENT_STYLE = {"switch": "accent", "would": "warn", "error": "crit", "start": "ok", "stop": "crit", "hold": "warn"}
+
+
+def event_line(event: dict, palette: Palette) -> Text:
+    text = Text()
+    kind = str(event.get("kind"))
+    at = event.get("at")
+    if kind in ("start", "stop"):
+        return text.append(f"— {event.get('text')} —", style=getattr(palette, EVENT_STYLE[kind]))
+    text.append(time.strftime("%H:%M:%S", time.localtime(at)) if isinstance(at, (int, float)) else "--:--:--",
+                style=palette.muted)
+    text.append("  ")
+    if event.get("provider"):
+        text.append(f"{event['provider']}: ", style=provider_style(str(event["provider"]), palette))
+    style = EVENT_STYLE.get(kind)
+    text.append(str(event.get("text", "")), style=getattr(palette, style) if style else palette.foreground)
+    return text

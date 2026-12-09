@@ -673,3 +673,69 @@ class SetupScreenTest(ConsoleAppTest):
                                  sorted(set(control.WORKER_PROVIDERS) - {"codex"}))
 
             self._run(scenario)
+
+
+@unittest.skipIf(textual is None, "the console needs the tui extra")
+class SwitchScreenTest(ConsoleAppTest):
+    """The auto-switch screen draws the engine's files and changes its settings. Synthetic accounts."""
+
+    def _engine_files(self):
+        from firstchair import switcher
+
+        directory = switcher.switch_dir()
+        now = time.time()
+        state = {
+            "at": now, "providers": {"codex": {
+                "active": "alpha", "running": 2, "decision": "no switch",
+                "accounts": [
+                    {"profile": "alpha", "windows": [[12, 300, int(now + 3600)], [40, 10080, int(now + 86400)]],
+                     "score": 25.0, "weight": 1, "flag": None, "observed_at": now},
+                    {"profile": "beta", "windows": [[90, 300, int(now + 600)]], "score": 1.2, "weight": 1,
+                     "flag": "over 5h line", "observed_at": now},
+                ]}},
+            "activity": {"codex": {"hour": {"alpha": [1500, 30, 1]}, "today": {"alpha": [1500, 30, 1]},
+                                   "last": [{"at": now - 60, "profile": "alpha", "model": "m-1", "calls": 2,
+                                             "sent": 1500, "recv": 30}]}},
+        }
+        (directory / "state.json").write_text(json.dumps(state), encoding="utf-8")
+        switcher.save_settings({"providers": ["codex"]}, directory)
+        switcher.append_event(directory, {"at": now - 5, "kind": "start", "text": "engine started: DRY-RUN"})
+        switcher.append_event(directory, {"at": now, "kind": "would", "provider": "codex",
+                                          "text": "would switch alpha → beta (active over 5h line)"})
+        return directory
+
+    def test_the_switch_screen_shows_accounts_scores_activity_and_the_log(self):
+        directory = self._engine_files()
+
+        async def scenario(app, pilot):
+            from textual.widgets import RichLog
+
+            from firstchair.console.app import SwitchScreen
+
+            await pilot.press("u")
+            for _ in range(30):
+                await pilot.pause(0.1)
+                if isinstance(app.screen, SwitchScreen) and app.screen.view:
+                    break
+            self.assertIsInstance(app.screen, SwitchScreen)
+            panel = str(app.screen.query_one("#switch-panel").render())
+            for expected in ("alpha", "● active", "2 open sessions", "DRY-RUN", "threshold 70%",
+                             "score", "over 5h line", "on this computer", "engine stopped"):
+                self.assertIn(expected, panel)
+            log = "\n".join(line.text for line in app.screen.query_one(RichLog).lines)
+            self.assertIn("would switch alpha → beta", log)
+            # b flips the strategy and saves it where the engine reads it.
+            await pilot.press("b")
+            for _ in range(20):
+                await pilot.pause(0.1)
+                if json.loads((directory / "settings.json").read_text()).get("strategy") == "threshold":
+                    break
+            self.assertEqual(json.loads((directory / "settings.json").read_text())["strategy"], "threshold")
+            # l asks before going live; n leaves it in dry-run.
+            await pilot.press("l")
+            await pilot.pause(0.2)
+            await pilot.press("n")
+            await pilot.pause(0.2)
+            self.assertNotEqual(json.loads((directory / "settings.json").read_text()).get("live"), True)
+
+        self._run(scenario)

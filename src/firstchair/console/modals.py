@@ -15,7 +15,7 @@ from textual.widgets import Button, Checkbox, Input, Label, Select, Static, Text
 from .control import LEADS, WORKER_PROVIDERS
 
 CSS = """
-ConfirmModal, TextModal, ScoreForm, WorkerForm { align: center middle; background: $background 60%; }
+ConfirmModal, TextModal, ScoreForm, WorkerForm, NumberModal { align: center middle; background: $background 60%; }
 
 .modal-box {
     width: 72;
@@ -280,4 +280,44 @@ class WorkerForm(ModalScreen["WorkerRequest | None"]):
         ))
 
     def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class NumberModal(ModalScreen["int | None"]):
+    """Ask for one whole number in a range."""
+
+    BINDINGS = [Binding("escape", "dismiss_none", "Cancel")]
+
+    def __init__(self, title: str, message: str, value: int, low: int, high: int) -> None:
+        super().__init__()
+        self._title, self._message, self._value, self._low, self._high = title, message, value, low, high
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="modal-box"):
+            yield Label(self._title, classes="modal-title")
+            yield Static(self._message, classes="modal-body")
+            yield Input(str(self._value), id="number", type="integer")
+            yield Static("", id="number-error", classes="modal-body")
+            yield _buttons("Save")
+
+    def on_mount(self) -> None:
+        self.query_one("#number", Input).focus()
+
+    def _submit(self) -> None:
+        text = self.query_one("#number", Input).value.strip()
+        if text.isdigit() and self._low <= int(text) <= self._high:
+            self.dismiss(int(text))
+        else:
+            self.query_one("#number-error", Static).update(f"Enter a whole number from {self._low} to {self._high}.")
+
+    def on_input_submitted(self, _event: Input.Submitted) -> None:
+        self._submit()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "yes":
+            self._submit()
+        else:
+            self.dismiss(None)
+
+    def action_dismiss_none(self) -> None:
         self.dismiss(None)

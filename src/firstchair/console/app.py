@@ -17,13 +17,14 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.reactive import reactive
 from textual.screen import Screen
-from textual.widgets import Footer, ListItem, ListView, Static
+from textual.containers import VerticalScroll
+from textual.widgets import Footer, ListItem, ListView, RichLog, Static
 from textual.worker import WorkerState
 
 from .. import __version__
 from . import control, engine, render
 from .modals import CSS as MODAL_CSS
-from .modals import ConfirmModal, ScoreForm, ScoreRequest, TextModal, WorkerForm, WorkerRequest
+from .modals import ConfirmModal, NumberModal, ScoreForm, ScoreRequest, TextModal, WorkerForm, WorkerRequest
 from .theme import DARK, LIGHT, Palette
 
 # Below this many rows the dashboard keeps the one-line seats summary
@@ -77,6 +78,18 @@ WorkersScreen #items ListItem, RunsScreen #items ListItem { margin-bottom: 0; }
 #items ListItem.flash { background: $panel; }
 
 ListItem Static.muted { color: $secondary; }
+
+#switch-top {
+    height: auto;
+    max-height: 62%;
+    padding: 1 3;
+    border-bottom: solid $panel;
+}
+#switch-log {
+    background: $background;
+    padding: 0 2;
+    scrollbar-size-vertical: 1;
+}
 """
 
 HELP = """\
@@ -112,6 +125,15 @@ Scores
 
 Workers
   enter  the worker's reply, or its output while it runs
+
+Auto-switch (u): cswap's dashboard for Codex, Grok and Copilot
+  l  go live / back to dry-run (live asks first)
+  t  switch threshold      b  balance or threshold-only strategy
+  g  start or stop the engine (it keeps running after the console closes)
+  f  poll now
+  Grok sessions already open move to the new account on their next
+  request. Codex and Copilot sessions finish on the old one, never
+  interrupted; new sessions (or codex resume --last) use the new one.
 
 Accounts
   x  clear the highlighted account's cooldown
@@ -175,6 +197,7 @@ class DashboardScreen(Screen):
         Binding("s", "app.open('scores')", "Scores"),
         Binding("w", "app.open('workers')", "Workers"),
         Binding("a", "app.open('accounts')", "Accounts"),
+        Binding("u", "app.open('switch')", "Auto-switch"),
         Binding("n", "app.start_score", "New score"),
         Binding("d", "app.dispatch_worker", "Dispatch"),
         Binding("p", "app.open('setup')", "Set up"),
@@ -206,6 +229,7 @@ class DashboardScreen(Screen):
             ("Watch scores", "scores"),
             ("Watch workers", "workers"),
             ("Accounts and usage", "accounts"),
+            ("Auto-switch: Codex, Grok, Copilot (live log)", "switch"),
             ("Run history", "runs"),
             ("Start a score…", "start-score"),
             ("Dispatch a worker…", "dispatch"),
@@ -263,6 +287,7 @@ class DashboardScreen(Screen):
             "scores": partial(app.action_open, "scores"),
             "workers": partial(app.action_open, "workers"),
             "accounts": partial(app.action_open, "accounts"),
+            "switch": partial(app.action_open, "switch"),
             "runs": partial(app.action_open, "runs"),
             "setup": partial(app.action_open, "setup"),
             "start-score": app.action_start_score,
@@ -545,9 +570,143 @@ class SetupScreen(LiveList):
             self.app.toggle_team(name)
 
 
-SCREENS: dict[str, type[LiveList]] = {
+class SwitchScreen(Screen):
+    """The auto-switch engine, live: providers and scores on top, its decision log below.
+
+    Reads only the engine's files (state.json, events.jsonl), every second, so
+    watching never probes a provider. The engine itself runs apart and keeps
+    going after the console closes.
+    """
+
+    BINDINGS = [
+        Binding("l", "toggle_live", "Go live / dry-run"),
+        Binding("t", "threshold", "Threshold"),
+        Binding("b", "strategy", "Strategy"),
+        Binding("g", "engine", "Start/stop engine"),
+        Binding("f", "poll", "Poll now"),
+        Binding("escape,q", "app.pop_screen", "Back"),
+        Binding("question_mark", "app.help", "Help", show=False),
+    ]
+    INTERVAL_S = 1.0
+
+    app: "FirstchairConsole"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.view: dict = {}
+        self._shown: tuple[float, str] | None = None  # The newest event already in the log.
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="switch-top"):
+            yield Static("reading the engine's state…", id="switch-panel")
+        yield RichLog(id="switch-log", wrap=True, max_lines=2000, auto_scroll=True)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.watch(self.app, "theme", lambda _t: self._draw(rebuild=True))
+        self.set_interval(self.INTERVAL_S, self._read)
+        self._read()
+
+    def _read(self) -> None:
+        def apply(view: object) -> None:
+            self.view = view  # type: ignore[assignment]
+            self._draw()
+
+        self.app._lane("switch", control.switch_view, apply)
+
+    def _draw(self, rebuild: bool = False) -> None:
+        if not self.view:
+            return
+        palette = self.app.palette
+        self.query_one("#switch-panel", Static).update(
+            render.switch_panel(self.view, (self.size.width or 100) - 6, palette))
+        log = self.query_one("#switch-log", RichLog)
+        events = [e for e in self.view.get("events", []) if isinstance(e, dict)]
+        if rebuild:
+            log.clear()
+            self._shown = None
+        keys = [(float(e.get("at", 0)), str(e.get("text"))) for e in events]
+        start = 0
+        if self._shown is not None and self._shown in keys:
+            start = keys.index(self._shown) + 1
+        elif self._shown is not None:
+            log.clear()  # The log was trimmed under us: draw it again.
+        for event in events[start:]:
+            log.write(render.event_line(event, palette))
+        if events:
+            self._shown = keys[-1]
+        elif not log.lines:
+            log.write(Text("No decisions yet. Press g to start the engine; it starts in dry-run.",
+                           style=palette.muted))
+
+    def _settings(self) -> dict:
+        return self.view.get("settings") or {}
+
+    def _save(self, key: str, value: object, message: str) -> None:
+        def apply(_settings: object) -> None:
+            self.app.notify(message, title="Auto-switch")
+            self._read()
+
+        self.app._lane("switch-set", partial(control.switch_setting, key, value), apply)
+
+    def action_toggle_live(self) -> None:
+        if self._settings().get("live"):
+            self._save("live", False, "Dry-run: the engine only logs what it would do")
+            return
+
+        def answered(yes: bool | None) -> None:
+            if yes:
+                self._save("live", True, "Live: the engine switches accounts")
+
+        self.app.push_screen(ConfirmModal(
+            "Go live?",
+            "The engine will switch the default Codex, Grok and Copilot sign-ins through auth use when "
+            "an account crosses the threshold (and, with the balance strategy, when another scores "
+            "clearly higher).\n\nGrok sessions already open move to the new account on their next "
+            "request. Codex and Copilot sessions already open finish on the old account, uninterrupted; "
+            "new sessions use the new one.",
+            "Go live",
+        ), answered)
+
+    def action_threshold(self) -> None:
+        current = int(self._settings().get("threshold", 70))
+
+        def answered(value: int | None) -> None:
+            if value is not None:
+                self._save("threshold", value, f"Switch at {value}% used")
+
+        self.app.push_screen(NumberModal(
+            "Switch threshold", "Switch away from an account once any usage window reaches this percent.",
+            current, 1, 100,
+        ), answered)
+
+    def action_strategy(self) -> None:
+        strategy = "threshold" if self._settings().get("strategy") == "balance" else "balance"
+        self._save("strategy", strategy, f"Strategy: {strategy}")
+
+    def action_engine(self) -> None:
+        running = bool(self.view.get("pid"))
+
+        def apply(pid: object) -> None:
+            if running:
+                self.app.notify("Engine stopped" if pid else "The engine was not running", title="Auto-switch")
+            else:
+                self.app.notify(f"Engine started (PID {pid})", title="Auto-switch")
+            self._read()
+
+        self.app._lane("switch-engine", partial(control.switch_engine, not running), apply)
+
+    def action_poll(self) -> None:
+        if not self.view.get("pid"):
+            self.app.notify("The engine is not running. Press g to start it.", severity="warning")
+            return
+        self.app._lane("switch-poke", control.switch_poke,
+                       lambda _r: self.app.notify("Polling now…", title="Auto-switch", timeout=2))
+
+
+SCREENS: dict[str, type[Screen]] = {
     "scores": ScoresScreen, "workers": WorkersScreen, "accounts": AccountsScreen, "runs": RunsScreen,
-    "setup": SetupScreen,
+    "setup": SetupScreen, "switch": SwitchScreen,
 }
 
 
@@ -616,7 +775,7 @@ class FirstchairConsole(App):
     def _lane(self, name: str, read: Callable[[], object], apply: Callable[[object], None]) -> None:
         """Run one read or action in a thread unless the same lane is still busy."""
         if name in self._busy:
-            if name not in ("work", "accounts", "seats"):
+            if name not in ("work", "accounts", "seats", "switch"):
                 self.notify("Still working on the last request", severity="warning")
             return
         self._busy.add(name)
@@ -672,7 +831,7 @@ class FirstchairConsole(App):
             self._busy.discard(event.worker.group)
             error = event.worker.error
             message = str(error) if isinstance(error, control.ControlError) else f"{event.worker.name} failed: {error}"
-            self.notify(message, severity="error" if event.worker.group not in ("work", "accounts") else "warning",
+            self.notify(message, severity="error" if event.worker.group not in ("work", "accounts", "switch") else "warning",
                         timeout=8)
 
     # -- navigation ---------------------------------------------------------------------
