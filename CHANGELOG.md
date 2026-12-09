@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0a10
+
 - Run patterns, inspired by GitHub Copilot Fusion's per-turn plans:
   `firstchair run --pattern review|single|cascade|critique`. `review` (plan,
   review, answer) stays the default and behaves as before. `single` answers
