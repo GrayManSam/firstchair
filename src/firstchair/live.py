@@ -11,7 +11,7 @@ import os
 import shutil
 import subprocess
 import threading
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -257,9 +257,9 @@ class LiveProvider:
                     if use_stdin:
                         request.write(payload)
                         request.seek(0)
-                    returncode, output = asyncio.run(
+                    returncode, output = asyncio.run(_tracked(
                         _bounded(argv, request, self.limits.output_bytes, cwd, env, timeout, timeout_error)
-                    )
+                    ))
                 if self.provider == "agy":
                     # Antigravity saves each headless run as a conversation; drop this one.
                     forget_agy_conversation(argv[0], env, output)
@@ -274,6 +274,39 @@ class LiveProvider:
         except OSError:
             raise ProviderError("provider_unavailable") from None
         return _PARSERS[self.provider](output, version=version, returncode=returncode)
+
+
+# Asks in flight in this process, so a Ctrl-C in the main thread can stop the
+# ones running in worker threads (parallel critics), which never see it.
+_RUNNING: set[tuple[asyncio.AbstractEventLoop, asyncio.Task[Any]]] = set()
+_RUNNING_LOCK = threading.Lock()
+
+
+async def _tracked[T](work: Awaitable[T]) -> T:
+    task = asyncio.current_task()
+    assert task is not None
+    entry = (asyncio.get_running_loop(), task)
+    with _RUNNING_LOCK:
+        _RUNNING.add(entry)
+    try:
+        return await work
+    finally:
+        with _RUNNING_LOCK:
+            _RUNNING.discard(entry)
+
+
+def cancel_running_asks() -> int:
+    """Cancel every ask in flight. Each kills and reaps its process group. Returns how many."""
+    with _RUNNING_LOCK:
+        entries = list(_RUNNING)
+    cancelled = 0
+    for loop, task in entries:
+        try:
+            loop.call_soon_threadsafe(task.cancel)
+        except RuntimeError:  # Its loop closed after the snapshot: it already ended.
+            continue
+        cancelled += 1
+    return cancelled
 
 
 async def _bounded(

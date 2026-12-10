@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
-from .live import PROVIDERS, LiveProvider, LiveSession, merge_usage
+from .live import PROVIDERS, LiveProvider, LiveSession, cancel_running_asks, merge_usage
 from .parallel import run_bounded
 from .provider import ProviderError
 from .strict_json import load_json
@@ -410,7 +410,8 @@ class PatternSession(LiveSession):
         pending = [(role, seat) for role, seat in self.critic_seats() if role not in self.stages]
         calls = [partial(self._ask, role, prompt, seat, self.lead.provider) for role, seat in pending]
         if calls:
-            run_bounded(calls, limit=len(calls))
+            # Ctrl-C reaches only this thread: stop the critics' CLIs too.
+            run_bounded(calls, limit=len(calls), on_interrupt=cancel_running_asks)
         return "\n\n".join(
             f"### Critic {role.removeprefix('critic-')} ({self.stages[role]['provider']})\n"
             f"{str(self.stages[role]['text']).strip()}"
