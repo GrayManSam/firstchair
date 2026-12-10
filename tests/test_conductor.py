@@ -761,6 +761,36 @@ class ConductorTests(unittest.TestCase):
         for name in ("slow-a", "slow-b", "later"):
             self.assertFalse((self.temp / "worktrees" / "repo" / name).exists())
 
+    @unittest.skipUnless(os.name == "posix", "needs POSIX signals and process groups")
+    def test_ctrl_c_stops_every_part_running_together(self):
+        import signal
+
+        stamps = self._stamps()
+        self._slow_grok(stamps)
+        score = self._score([
+            self._part("slow-a", "grok"), self._part("slow-b", "grok"), self._part("later", "codex"),
+        ])
+        process = self._start_conductor(
+            "run", "--lead", "claude", "--name", "ctrl-c", "--score", score, "--limit", "2",
+        )
+        self._wait_for_pid(stamps)
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not all(
+            (self.temp / "worktrees" / "repo" / name).exists() for name in ("slow-a", "slow-b")
+        ):
+            time.sleep(0.05)
+        process.send_signal(signal.SIGINT)
+        output, error = process.communicate(timeout=30)
+        self.assertEqual(process.returncode, 2, error)
+        self.assertNotIn("Traceback", error)
+        board = self._board("ctrl-c")
+        self.assertEqual(board["status"], "failed")
+        self.assertEqual([part["status"] for part in board["parts"]], ["failed", "failed", "not_started"])
+        self.assertIn("Ctrl-C", board["parts"][0]["error"])
+        self.assertIn("Ctrl-C", board["parts"][1]["error"])
+        for name in ("slow-a", "slow-b", "later"):
+            self.assertFalse((self.temp / "worktrees" / "repo" / name).exists())
+
     def test_another_session_cannot_cancel_or_resume_a_score_or_finish_its_parts(self):
         score = self._score([self._part("first", "codex"), self._part("edit", "claude", mode="write")])
         with mock.patch.dict(os.environ, {"FAKE_CLAUDE_EXIT": "1"}):

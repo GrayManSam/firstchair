@@ -50,8 +50,11 @@ from .delegation import (
     load_evidence,
     paths_overlap,
     resolve_route,
+    INTERRUPTED_TEXT,
+    TERMINATED_TEXT,
+    Interrupted,
     Terminated,
-    _on_sigterm,
+    stop_signals,
     check_name,
     check_prepare,
     delegations_root,
@@ -674,7 +677,7 @@ def _cancel_file(directory: Path) -> Path:
     return directory / "cancel"
 
 
-TERMINATED = "terminated by SIGTERM; worker stopped"
+TERMINATED = TERMINATED_TEXT
 
 
 def _launch_part(
@@ -744,22 +747,21 @@ def run_score(
         rows.append(_row(item, "queued"))
     _check_after(parts, _waves(list(range(len(parts))), limit))
     _check_writers(parts, _waves(list(range(len(parts))), limit))
-    # One handler for the whole score. Installing it first means a caller off
-    # the main thread is refused before a board exists.
-    previous = signal.signal(signal.SIGTERM, _on_sigterm)
-    lock = None
-    try:
-        path.parent.mkdir(parents=True, mode=0o700)
-        ignore_state(path.parents[2])
-        lock = _lock(path.parent)
-        return _perform(
-            repo, lead, name, parts, rows, with_changes, limit, allow_grok_write, session, rotate_accounts,
-            assignments, team=team,
-        )
-    finally:
-        if lock is not None:
-            lock.close()
-        signal.signal(signal.SIGTERM, previous)
+    # One handler pair (SIGTERM and Ctrl-C) for the whole score. Installing it
+    # first means a caller off the main thread is refused before a board exists.
+    with stop_signals():
+        lock = None
+        try:
+            path.parent.mkdir(parents=True, mode=0o700)
+            ignore_state(path.parents[2])
+            lock = _lock(path.parent)
+            return _perform(
+                repo, lead, name, parts, rows, with_changes, limit, allow_grok_write, session, rotate_accounts,
+                assignments, team=team,
+            )
+        finally:
+            if lock is not None:
+                lock.close()
 
 
 def resume_score(
@@ -839,39 +841,38 @@ def resume_score(
     _check_after(parts, _waves(pending, limit))
     _check_writers(parts, _waves(pending, limit))
     path = board_path(repo, name)
-    previous = signal.signal(signal.SIGTERM, _on_sigterm)
-    lock = None
-    try:
-        lock = _lock(path.parent)
-        # Refuse every ambiguous write part before removing anything.
-        for index in pending:
-            part = parts[index]
-            if part.mode != "write":
-                continue
-            worktree = worktree_root(repo) / part.name
-            if worktree.exists() or git(repo, "branch", "--list", BRANCH_PREFIX + part.name).strip():
-                raise DelegateError(
-                    f"part {part.name} stopped in write mode and left a worktree or branch; "
-                    f"review it, then run delegate finish {part.name} --delete-branch before resuming"
-                )
-        for index in pending:
-            part = parts[index]
-            if part.mode == "read":
-                remove_worktree(repo, worktree_root(repo) / part.name)
-            log_dir = _part_log(repo, part.name)
-            if log_dir.is_dir():
-                shutil.rmtree(log_dir)
-        rows: list[dict[str, object]] = []
-        for index, row in enumerate(saved):
-            rows.append(dict(row) if index not in pending else _row(planned[index], "queued"))
-        return _perform(
-            repo, lead, name, parts, rows, with_changes, limit, allow_grok_write, session, rotate_accounts,
-            planned, team=team,
-        )
-    finally:
-        if lock is not None:
-            lock.close()
-        signal.signal(signal.SIGTERM, previous)
+    with stop_signals():
+        lock = None
+        try:
+            lock = _lock(path.parent)
+            # Refuse every ambiguous write part before removing anything.
+            for index in pending:
+                part = parts[index]
+                if part.mode != "write":
+                    continue
+                worktree = worktree_root(repo) / part.name
+                if worktree.exists() or git(repo, "branch", "--list", BRANCH_PREFIX + part.name).strip():
+                    raise DelegateError(
+                        f"part {part.name} stopped in write mode and left a worktree or branch; "
+                        f"review it, then run delegate finish {part.name} --delete-branch before resuming"
+                    )
+            for index in pending:
+                part = parts[index]
+                if part.mode == "read":
+                    remove_worktree(repo, worktree_root(repo) / part.name)
+                log_dir = _part_log(repo, part.name)
+                if log_dir.is_dir():
+                    shutil.rmtree(log_dir)
+            rows: list[dict[str, object]] = []
+            for index, row in enumerate(saved):
+                rows.append(dict(row) if index not in pending else _row(planned[index], "queued"))
+            return _perform(
+                repo, lead, name, parts, rows, with_changes, limit, allow_grok_write, session, rotate_accounts,
+                planned, team=team,
+            )
+        finally:
+            if lock is not None:
+                lock.close()
 
 
 def _perform(
@@ -908,6 +909,7 @@ def _perform(
     cancelled = threading.Event()
     finished = threading.Event()
     interrupted = False
+    stopped_by = TERMINATED
     cancel_file = _cancel_file(path.parent)
     cancel_file.unlink(missing_ok=True)
 
@@ -1069,6 +1071,7 @@ def _perform(
                 # Signal handlers run here, on the main thread. Stop the
                 # workers, then record how each running part ended.
                 signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                signal.signal(signal.SIGINT, signal.SIG_IGN)
                 stop.set()
                 for future, index in futures.items():
                     if index not in codes:
@@ -1083,9 +1086,12 @@ def _perform(
             sequential()
         else:
             waves()
-    except Terminated:
+    except Terminated as error:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         interrupted = True
+        if isinstance(error, Interrupted):
+            stopped_by = INTERRUPTED_TEXT
     finally:
         finished.set()
         if watcher.is_alive():
@@ -1094,12 +1100,15 @@ def _perform(
         if row["status"] == "running":
             if index in launched:
                 row["status"] = "failed"
-                row["error"] = TERMINATED
+                row["error"] = stopped_by
                 codes[index] = 2
             else:
                 row["status"] = "not_started"
         elif row["status"] == "queued":
             row["status"] = "not_started"
+        if row.get("error") == TERMINATED and stopped_by != TERMINATED:
+            # A part its thread stopped reports SIGTERM; the signal was Ctrl-C.
+            row["error"] = stopped_by
         if cancelled.is_set() and not interrupted and row.get("error") == TERMINATED:
             row["status"] = "cancelled"
             del row["error"]
