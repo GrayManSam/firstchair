@@ -60,6 +60,7 @@ class Window:
     used_percent: int
     minutes: int | None
     resets_at: int | None
+    pool: str | None = None
 
 
 @dataclass(frozen=True)
@@ -72,7 +73,12 @@ class Quota:
 
     def as_record(self) -> dict[str, object]:
         return {
-            "windows": [[w.used_percent, w.minutes, w.resets_at] for w in self.windows],
+            "windows": [
+                [w.used_percent, w.minutes, w.resets_at, w.pool]
+                if w.pool is not None
+                else [w.used_percent, w.minutes, w.resets_at]
+                for w in self.windows
+            ],
             "allowed": self.allowed,
             "observed_at": self.observed_at,
         }
@@ -91,16 +97,20 @@ def read_record(saved: object) -> Quota:
     if not isinstance(saved, dict) or set(saved) != {"windows", "allowed", "observed_at"}:
         raise ValueError("invalid quota")
     windows, allowed, observed = saved["windows"], saved["allowed"], saved["observed_at"]
-    if not isinstance(windows, list) or len(windows) > 8 or not (allowed is None or type(allowed) is bool):
+    if not isinstance(windows, list) or len(windows) > 16 or not (allowed is None or type(allowed) is bool):
         raise ValueError("invalid quota")
     if type(observed) not in (int, float) or not math.isfinite(observed):
         raise ValueError("invalid quota")
     parsed = []
     for item in windows:
-        if not isinstance(item, list) or len(item) != 3:
+        if not isinstance(item, list) or len(item) not in (3, 4):
+            raise ValueError("invalid quota")
+        pool = item[3] if len(item) == 4 else None
+        if pool is not None and (not isinstance(pool, str) or not pool or len(pool) > 32):
             raise ValueError("invalid quota")
         parsed.append(Window(
             _whole(item[0], optional=False) or 0, _whole(item[1], optional=True), _whole(item[2], optional=True),
+            pool,
         ))
     return Quota(tuple(parsed), allowed, float(observed))
 
@@ -564,41 +574,87 @@ def parse_copilot_usage(screen: str, now: float) -> Quota:
 
 # -- Antigravity CLI: the "Models & Quota" panel of /usage ---------------------------------
 
-# "GEMINI MODELS  Models within this group: Gemini 4 Hydrogen  Weekly Limit Remaining [███] 100.00%"
-_AGY_GROUP = re.compile(
-    r"(?P<group>[A-Z][A-Z0-9 .-]{0,40}?)\s+MODELS\s+Models within this group:\s*(?P<models>[^\n]{1,300}?)\s*\n"
-    r"(?P<between>.{0,400}?)Weekly Limit Remaining(?P<bar>.{0,300}?)(?P<pct>\d{1,3}(?:\.\d+)?)%",
-    re.DOTALL,
+# "GEMINI MODELS  Models within this group: Gemini 4 Neon, ..."
+# "  Weekly Limit Remaining [███] 84.11%  Refreshes in 6d 20h 9m"
+# "  Five Hour Limit Remaining [███] 39.14%  Refreshes in 1h 9m"
+# "CLAUDE AND GPT MODELS  Models within this group: Claude Opus 5.5, Claude Sonnet 5.5"
+_AGY_GROUP_HEADER = re.compile(
+    r"(?P<group>[A-Z][A-Z0-9 .-]{0,40}?)\s+MODELS\s+Models within this group:\s*(?P<models>[^\n]{1,300})",
 )
-# The status bar: "auto · Gemini 4 Hydrogen · high".
-_AGY_STATUS = re.compile(r"(?:auto|accept-edits|plan)\s*·\s*(?P<model>[^·\n]{1,80}?)\s*·")
+_AGY_LIMIT = re.compile(
+    r"(?P<kind>Weekly|Five\s+Hour|5[- ]?Hour|Daily|Hourly)\s+Limit\s+Remaining"
+    r"(?P<bar>.{0,300}?)(?P<pct>\d{1,3}(?:\.\d+)?)%"
+    r"(?:.{0,120}?Refreshes\s+in\s+(?P<refresh>(?:\d+\s*[dhm]\s*)+))?",
+    re.DOTALL | re.IGNORECASE,
+)
+_AGY_REFRESH_PART = re.compile(r"(\d+)\s*([dhm])", re.IGNORECASE)
+_AGY_REFRESH_UNIT = {"d": 86400, "h": 3600, "m": 60}
+_AGY_WINDOW_MINUTES = {
+    "weekly": 7 * 1440,
+    "five hour": 300,
+    "5-hour": 300,
+    "5 hour": 300,
+    "5hour": 300,
+    "daily": 1440,
+    "hourly": 60,
+}
 AGY_PROBE_FOLDER = "agy-usage-probe"
 
 
-def parse_agy_usage(screen: str, now: float) -> Quota:
-    """Read Antigravity's weekly limit for the model it runs on.
+def _agy_pool_name(group: str) -> str:
+    """Short pool label from a group header: 'GEMINI' -> 'gemini', 'CLAUDE AND GPT' -> 'claude'."""
+    lower = re.sub(r"\s+", " ", group.strip().lower())
+    if "gemini" in lower:
+        return "gemini"
+    if "claude" in lower:
+        return "claude"
+    if "gpt" in lower or "openai" in lower:
+        return "gpt"
+    first = re.sub(r"[^a-z0-9-]+", "", lower.split(" ", 1)[0])
+    return first[:16] or "pool"
 
-    Each model group has its own weekly limit, shown as what remains. The group
-    holding the model in the status bar counts. Without one, the most used group
-    counts, so a reading never looks better than it is. The account line on the
-    same screen is never read.
+
+def _agy_refresh_at(text: str | None, now: float) -> int | None:
+    if not text:
+        return None
+    total = sum(int(count) * _AGY_REFRESH_UNIT[unit.lower()] for count, unit in _AGY_REFRESH_PART.findall(text))
+    return int(now + total) if total > 0 else None
+
+
+def parse_agy_usage(screen: str, now: float) -> Quota:
+    """Read every model pool's limits (e.g. Gemini and Claude/GPT, 5h and 7d) from Antigravity's /usage.
+
+    Each model group has its own separate quota pool, shown as percent remaining
+    along with optional refresh countdowns. Every pool and window is kept so the
+    engine and console see both Gemini and Claude/Sonnet pools separately.
     """
-    groups = []
-    for match in _AGY_GROUP.finditer(screen):
-        if "Weekly Limit Remaining" in match.group("between"):
-            continue  # The percentage belongs to a later group.
-        remaining = float(match.group("pct"))
-        if not 0 <= remaining <= 100:
-            raise ValueError("invalid quota")
-        models = [model.strip().lower() for model in match.group("models").split(",")]
-        groups.append((models, min(100, round(100 - remaining))))
-    if not groups:
+    headers = list(_AGY_GROUP_HEADER.finditer(screen))
+    if not headers:
         raise ValueError("invalid quota")
-    status = _AGY_STATUS.search(screen)
-    current = status.group("model").strip().lower() if status else None
-    chosen = [used for models, used in groups if current in models]
-    used = chosen[-1] if chosen else max(used for _, used in groups)
-    return Quota((Window(used, 7 * 1440, None),), None, now)
+    footer = re.search(r"Within each group|esc Close", screen)
+    end_limit = footer.start() if footer else len(screen)
+    windows: list[Window] = []
+    for index, header in enumerate(headers):
+        start = header.end()
+        end = headers[index + 1].start() if index + 1 < len(headers) else end_limit
+        block = screen[start:max(start, end)]
+        pool = _agy_pool_name(header.group("group"))
+        pool_windows: dict[int, Window] = {}
+        for match in _AGY_LIMIT.finditer(block):
+            if "Limit Remaining" in match.group("bar"):
+                continue  # The percentage belongs to a later limit row.
+            remaining = float(match.group("pct"))
+            if not 0 <= remaining <= 100:
+                raise ValueError("invalid quota")
+            kind = re.sub(r"\s+", " ", match.group("kind").strip().lower())
+            minutes = _AGY_WINDOW_MINUTES[kind]
+            resets_at = _agy_refresh_at(match.group("refresh"), now)
+            pool_windows[minutes] = Window(min(100, round(100 - remaining)), minutes, resets_at, pool)
+        for minutes in sorted(pool_windows):
+            windows.append(pool_windows[minutes])
+    if not windows:
+        raise ValueError("invalid quota")
+    return Quota(tuple(windows), None, now)
 
 
 def probe_folder(name: str) -> str:
@@ -660,11 +716,17 @@ def read_agy_tui_quota(executable: str, env: dict[str, str], *, timeout: float =
     """Open Antigravity's session in a pseudo-terminal, ask /usage, and close it. No prompt is sent."""
     from .tty_probe import ConsentRequired, ProbeError, ask
 
+    def answered(text: str) -> bool:
+        return (
+            bool(re.search(r"Weekly Limit Remaining.{0,300}?\d%", text, re.DOTALL))
+            and ("esc Close" in text or "Within each group" in text)
+        )
+
     try:
         screen = ask(
             (executable,), env, "/usage",
             ready=lambda text: "for shortcuts" in text,
-            answered=lambda text: bool(re.search(r"Weekly Limit Remaining.{0,300}?\d%", text, re.DOTALL)),
+            answered=answered,
             timeout=timeout,
             cwd=probe_folder(AGY_PROBE_FOLDER),
         )

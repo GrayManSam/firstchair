@@ -229,7 +229,7 @@ class DashboardScreen(Screen):
             ("Watch scores", "scores"),
             ("Watch workers", "workers"),
             ("Accounts and usage", "accounts"),
-            ("Auto-switch: Codex, Grok, Copilot (live log)", "switch"),
+            ("Auto-switch: Codex, Grok, Copilot, Agy (live log)", "switch"),
             ("Run history", "runs"),
             ("Start a score…", "start-score"),
             ("Dispatch a worker…", "dispatch"),
@@ -660,10 +660,10 @@ class SwitchScreen(Screen):
 
         self.app.push_screen(ConfirmModal(
             "Go live?",
-            "The engine will switch the default Codex, Grok and Copilot sign-ins through auth use when "
+            "The engine will switch the default Codex, Grok, Copilot and Antigravity sign-ins through auth use when "
             "an account crosses the threshold (and, with the balance strategy, when another scores "
             "clearly higher).\n\nGrok sessions already open move to the new account on their next "
-            "request. Codex and Copilot sessions already open finish on the old account, uninterrupted; "
+            "request. Codex, Copilot and Antigravity sessions already open finish on the old account, uninterrupted; "
             "new sessions use the new one.",
             "Go live",
         ), answered)

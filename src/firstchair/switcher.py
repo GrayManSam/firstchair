@@ -257,14 +257,24 @@ def poke(directory: Path | None = None) -> None:
 # -- scoring ---------------------------------------------------------------------------
 
 
-def window_label(minutes: int | None) -> str:
+def window_label(minutes: int | None, pool: str | None = None) -> str:
     if not minutes:
-        return "window"
-    if minutes % 1440 == 0:
-        return f"{minutes // 1440}d"
-    if minutes % 60 == 0:
-        return f"{minutes // 60}h"
-    return f"{minutes}m"
+        base = "window"
+    elif minutes % 1440 == 0:
+        base = f"{minutes // 1440}d"
+    elif minutes % 60 == 0:
+        base = f"{minutes // 60}h"
+    else:
+        base = f"{minutes}m"
+    return f"{pool} {base}" if pool else base
+
+
+def _window_parts(window: list[object]) -> tuple[int | None, int | None, int | None, str | None]:
+    used = window[0] if isinstance(window[0], int) and not isinstance(window[0], bool) else None
+    minutes = window[1] if isinstance(window[1], int) and not isinstance(window[1], bool) else None
+    resets = window[2] if isinstance(window[2], (int, float)) and not isinstance(window[2], bool) else None
+    pool = window[3] if len(window) == 4 and isinstance(window[3], str) and window[3] else None
+    return used, minutes, int(resets) if resets is not None else None, pool
 
 
 @dataclass
@@ -272,14 +282,14 @@ class Candidate:
     """One named sign-in of a provider, as the engine sees it."""
 
     profile: str
-    windows: list[list[int | None]] = field(default_factory=list)  # [used, minutes, resets_at]
+    windows: list[list[object]] = field(default_factory=list)  # [used, minutes, resets_at(, pool)]
     allowed: bool | None = None
     observed_at: float | None = None
     resting_until: float | None = None
     weight: int = 1
     score: float | None = None
     flag: str | None = None  # Why it can't take over, or None when ready.
-    problem: str | None = None  # consent_required when its CLI stopped to ask the person something.
+    problem: str | None = None  # consent_required or not_signed_in.
 
     @property
     def ready(self) -> bool:
@@ -293,10 +303,11 @@ class Candidate:
         }
 
 
-def score(windows: list[list[int | None]], weight: int, now: float) -> float | None:
+def score(windows: list[list[object]], weight: int, now: float) -> float | None:
     """Weighted quota left per hour until reset, on the tightest window, times 1000."""
     rates = []
-    for used, minutes, resets_at in windows:
+    for window in windows:
+        used, minutes, resets_at, _ = _window_parts(window)
         if used is None:
             continue
         left = max(0.0, 100.0 - used) / 100.0
@@ -312,12 +323,18 @@ def score(windows: list[list[int | None]], weight: int, now: float) -> float | N
     return weight * min(rates) * 1000.0
 
 
-def assess(candidate: Candidate, threshold: int, now: float, stale_after: float | None = None) -> Candidate:
+def assess(
+    candidate: Candidate, threshold: int, now: float, stale_after: float | None = None,
+    *, allow_unread: bool = False,
+) -> Candidate:
     """Score an account and say why it can't take over, if it can't.
 
     stale_after: a reading older than this many seconds is not trusted. A
     reader that keeps failing (an expired sign-in, say) must not leave an old
     reading deciding where the next switch goes.
+    allow_unread: for active-only providers (Antigravity) whose inactive
+    profiles cannot be read until switched to, mark an unread linked profile as
+    ``unread`` so it can still take over when the active account is exhausted.
     """
     candidate.score = score(candidate.windows, candidate.weight, now)
     old = (stale_after is not None and candidate.observed_at is not None
@@ -325,19 +342,25 @@ def assess(candidate: Candidate, threshold: int, now: float, stale_after: float 
     if candidate.problem == "consent_required":
         # Its CLI is waiting on a question only the person may answer (consent.py).
         candidate.flag = "needs consent"
+    elif candidate.problem == "not_signed_in":
+        candidate.flag = "not signed in"
     elif candidate.resting_until and candidate.resting_until > now:
         candidate.flag = "resting"
     elif candidate.allowed is False:
         candidate.flag = "refused"
-    elif candidate.observed_at is None or not candidate.windows:
-        candidate.flag = "no reading"
-    elif old:
-        candidate.flag = "stale reading"
     elif candidate.weight == 0:
         candidate.flag = "weight 0"
+    elif candidate.observed_at is None or not candidate.windows:
+        candidate.flag = "unread" if allow_unread else "no reading"
+    elif old:
+        candidate.flag = "stale reading"
     else:
-        over = [w for w in candidate.windows if w[0] is not None and w[0] >= threshold]
-        candidate.flag = f"over {window_label(over[0][1])} line" if over else None
+        over = [w for w in candidate.windows if (u := _window_parts(w)[0]) is not None and u >= threshold]
+        if over:
+            _, minutes, _, pool = _window_parts(over[0])
+            candidate.flag = f"over {window_label(minutes, pool)} line"
+        else:
+            candidate.flag = None
     return candidate
 
 
@@ -360,7 +383,9 @@ def decide(
     hold a move back: they finish where they are.
     """
     ready = sorted((c for c in others if c.ready), key=lambda c: -(c.score or 0.0))
+    unread = [c for c in others if c.flag == "unread"]
     best = ready[0] if ready else None
+    fallback = best or (unread[0] if unread else None)
     dwell = float(settings["dwell_seconds"])  # type: ignore[arg-type]
     if active is None:
         return Decision("none", None, "the default sign-in is not a named profile; "
@@ -370,21 +395,22 @@ def decide(
         and now - float(last_switch.get("at", 0)) < dwell  # type: ignore[arg-type]
     )
     if not active.ready and active.flag not in ("no reading", "stale reading", "needs consent"):
-        if best is None:
+        if fallback is None:
             return Decision("none", None, f"active {active.flag}, and no other account is ready")
         if recent:
-            return Decision("hold", best.profile, (
+            return Decision("hold", fallback.profile, (
                 f"the last switch away from {active.profile} was undone, most likely by a session "
                 "still running on it; retrying after the dwell time"))
         # Every switch reloads the browser's tabs (Lockstep), so an account is
         # held for the dwell time unless the active one can't work at all.
         out = active.flag in ("refused", "resting") or any(
-            w[0] is not None and w[0] >= 100 for w in active.windows)
+            (u := _window_parts(w)[0]) is not None and u >= 100 for w in active.windows)
         since = now - float(last_switch.get("at", 0)) if last_switch else None  # type: ignore[arg-type]
         if since is not None and since < dwell and not out:
-            return Decision("hold", best.profile, f"active {active.flag}; holding {int(dwell - since)}s more "
+            return Decision("hold", fallback.profile, f"active {active.flag}; holding {int(dwell - since)}s more "
                             "before switching again")
-        return Decision("switch", best.profile, f"active {active.flag}")
+        note = f"active {active.flag}; trying unread {fallback.profile}" if fallback.flag == "unread" else f"active {active.flag}"
+        return Decision("switch", fallback.profile, note)
     if active.flag == "needs consent":
         # The person's own terminal can answer it; switching away would only move the question.
         return Decision("none", None, "the active account's CLI is asking for your consent; open it in "
@@ -419,7 +445,11 @@ def _score_text(candidate: Candidate) -> str:
 def usage_text(candidate: Candidate) -> str:
     if not candidate.windows:
         return "?"
-    return " · ".join(f"{window_label(m)} {u}%" for u, m, _ in candidate.windows)
+    parts = []
+    for window in candidate.windows:
+        used, minutes, _, pool = _window_parts(window)
+        parts.append(f"{window_label(minutes, pool)} {used}%")
+    return " · ".join(parts)
 
 
 # -- the engine ---------------------------------------------------------------------------
@@ -484,6 +514,14 @@ class Engine:
         from .accounts import list_profiles
 
         return [p["profile"] for p in list_profiles(include_cswap=False) if p["provider"] == provider]
+
+    def _signed_in(self, provider: str, profile: str) -> bool:
+        from .accounts import auth_file, profile_home
+
+        try:
+            return (profile_home(provider, profile) / auth_file(provider)).is_file()
+        except (OSError, ValueError):
+            return False
 
     def _current(self, provider: str) -> dict[str, object]:
         from .accounts import current_signin
@@ -585,7 +623,8 @@ class Engine:
             # A reader that just failed waits its interval too, so a slow failure isn't retried every poll.
             tried = self.attempted.get(key)
             remembered = provider in ACTIVE_ONLY and profile != active_name
-            if not fresh and not remembered and (tried is None or now - tried >= interval - 5):
+            signed_in = True if profile == active_name else self._signed_in(provider, profile)
+            if signed_in and not fresh and not remembered and (tried is None or now - tried >= interval - 5):
                 self.attempted[key] = now
                 # The active account is read through the default home, whose tokens are the live ones.
                 quota = self._read(provider, None if profile == active_name else profile)
@@ -598,11 +637,11 @@ class Engine:
                     if problem:
                         self.problems[key] = problem
             candidate = Candidate(profile, weight=int(weights.get(f"{provider}:{profile}", 1)))
-            candidate.problem = self.problems.get(key)
+            candidate.problem = "not_signed_in" if not signed_in else self.problems.get(key)
             if isinstance(saved, dict):
                 windows = saved.get("windows")
                 if isinstance(windows, list):
-                    candidate.windows = [list(w) for w in windows if isinstance(w, list) and len(w) == 3]
+                    candidate.windows = [list(w) for w in windows if isinstance(w, list) and len(w) in (3, 4)]
                 candidate.allowed = saved.get("allowed") if type(saved.get("allowed")) is bool else None
                 obs = saved.get("observed_at")
                 candidate.observed_at = float(obs) if isinstance(obs, (int, float)) else None
@@ -612,7 +651,11 @@ class Engine:
                 for window in candidate.windows:
                     if isinstance(window[2], (int, float)) and window[2] <= now:
                         window[0] = 0
-            candidates.append(assess(candidate, threshold, now, stale_after=None if remembered else 3 * interval + 60))
+            candidates.append(assess(
+                candidate, threshold, now,
+                stale_after=None if remembered else 3 * interval + 60,
+                allow_unread=remembered and signed_in,
+            ))
         if readings:
             self._store(readings)
 

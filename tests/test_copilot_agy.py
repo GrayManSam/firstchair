@@ -298,13 +298,50 @@ class UsageScreenTests(unittest.TestCase):
         self.assertFalse((sessions / "mine").exists())
         self.assertTrue((sessions / "theirs").exists())
 
-    def test_agy_reads_the_group_of_the_model_in_use(self):
+    def test_agy_reads_all_pools_and_both_5h_and_7d_windows(self):
         reading = quota.parse_agy_usage(AGY_SCREEN, NOW)
-        self.assertEqual([(w.used_percent, w.minutes) for w in reading.windows], [(3, 7 * 1440)])
+        self.assertEqual(
+            [(w.used_percent, w.minutes, w.resets_at, w.pool) for w in reading.windows],
+            [(3, 7 * 1440, None, "gemini"), (75, 7 * 1440, None, "other")],
+        )
 
-    def test_agy_without_a_status_bar_counts_the_most_used_group(self):
-        screen = AGY_SCREEN.replace(" auto · Model Two · high\n", "")
-        self.assertEqual(quota.parse_agy_usage(screen, NOW).windows[0].used_percent, 75)
+    def test_agy_reads_gemini_and_claude_pools_with_five_hour_and_refresh_timers(self):
+        screen = """\
+        Models & Quota
+        GEMINI MODELS
+          Models within this group: Model A, Model B
+          Weekly Limit Remaining
+            [████████] 84.11%
+            Refreshes in 6d 20h 9m
+          Five Hour Limit Remaining
+            [████░░░░] 39.14%
+            Refreshes in 1h 9m
+
+        CLAUDE AND GPT MODELS
+          Models within this group: Model C, Model D
+          Weekly Limit Remaining
+            [██████████] 100.00%
+            Quota available
+          Five Hour Limit Remaining
+            [██████████] 100.00%
+            Quota available
+
+        Within each group, models share a weekly limit and a 5-hour limit.
+        esc Close
+        """
+        reading = quota.parse_agy_usage(screen, NOW)
+        self.assertEqual(
+            [(w.used_percent, w.minutes, w.resets_at, w.pool) for w in reading.windows],
+            [
+                (61, 300, int(NOW + 3600 + 9 * 60), "gemini"),
+                (16, 7 * 1440, int(NOW + 6 * 86400 + 20 * 3600 + 9 * 60), "gemini"),
+                (0, 300, None, "claude"),
+                (0, 7 * 1440, None, "claude"),
+            ],
+        )
+        # Round-trips cleanly through ledger record serialization.
+        rebuilt = quota.read_record(reading.as_record())
+        self.assertEqual(rebuilt, reading)
 
     def test_agy_refuses_a_screen_without_groups(self):
         for screen in ("", "Weekly Limit Remaining 50%",

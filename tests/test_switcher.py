@@ -59,6 +59,19 @@ class ScoreTests(unittest.TestCase):
     def test_window_labels(self):
         self.assertEqual([switcher.window_label(m) for m in (300, 10080, 1440, 45, None)],
                          ["5h", "7d", "1d", "45m", "window"])
+        self.assertEqual(switcher.window_label(300, "gemini"), "gemini 5h")
+        self.assertEqual(switcher.window_label(10080, "claude"), "claude 7d")
+
+    def test_multi_pool_windows_score_and_flag_the_pool_that_crossed(self):
+        c = switcher.Candidate(
+            "a",
+            [[80, 300, int(NOW + 3600), "gemini"], [10, 10080, int(NOW + 100 * HOUR), "claude"]],
+            observed_at=NOW,
+        )
+        switcher.assess(c, 70, NOW)
+        self.assertEqual(c.flag, "over gemini 5h line")
+        self.assertIn("gemini 5h 80%", switcher.usage_text(c))
+        self.assertIn("claude 7d 10%", switcher.usage_text(c))
 
 
 class DecideTests(unittest.TestCase):
@@ -147,6 +160,9 @@ class FakeEngine(switcher.Engine):
 
     def _profiles(self, provider):
         return sorted(self.accounts.get(provider, {}))
+
+    def _signed_in(self, provider, profile):
+        return profile not in getattr(self, "unsigned", set())
 
     def _current(self, provider):
         return {"profile": self.active.get(provider), "email": None, "running": self.running}
@@ -294,6 +310,16 @@ class EngineTests(unittest.TestCase):
             with self.assertRaises(ValueError), switcher.engine_lock(self.dir):
                 pass
         self.assertIsNone(switcher.engine_pid(self.dir))
+
+    def test_active_only_exhausted_switches_to_unread_linked_profile_but_not_unsigned(self):
+        engine = FakeEngine(self.dir, {"agy": {"a": windows(95, 10), "b": [], "c": []}}, {"agy": "a"})
+        engine.unsigned = {"b"}
+        engine.poll(switcher.parse_settings({"providers": ["agy"], "live": True}))
+        self.assertEqual(engine.uses, [("agy", "c")])
+        state = switcher.read_state(self.dir)["providers"]["agy"]
+        flags = {a["profile"]: a["flag"] for a in state["accounts"]}
+        self.assertEqual(flags["b"], "not signed in")
+        self.assertEqual(flags["c"], "unread")
 
 
 class FileTests(unittest.TestCase):

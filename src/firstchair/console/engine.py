@@ -32,7 +32,7 @@ from ..strict_json import load_json
 STATE_DIR = ".firstchair"
 # Projects searched below a directory that is not itself a checkout.
 MAX_PROJECTS = 64
-WINDOW_LABELS = {300: "5h", 7 * 1440: "7d"}
+WINDOW_LABELS = {300: "5h", 1440: "1d", 7 * 1440: "7d", 30 * 1440: "30d"}
 
 
 # -- snapshot types -------------------------------------------------------------
@@ -456,9 +456,10 @@ def _windows(quota_record: object, now: float) -> tuple[UsageWindow, ...]:
     for window in quota.windows:
         if window.resets_at is not None and window.resets_at <= now:
             continue  # Already reset: the reading no longer applies.
-        label = WINDOW_LABELS.get(window.minutes or 0) or (
+        base = WINDOW_LABELS.get(window.minutes or 0) or (
             f"{window.minutes}m" if window.minutes else "use"
         )
+        label = f"{window.pool} {base}" if window.pool else base
         resets = None if window.resets_at is None else max(0, round(window.resets_at - now))
         shown.append(UsageWindow(label, window.used_percent, resets))
     return tuple(shown)

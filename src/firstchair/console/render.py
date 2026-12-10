@@ -323,9 +323,10 @@ def account_card(acc: Account, width: int, view: AccountsView, palette: Palette)
     if acc.reading_age_seconds is not None:
         text.append(f"  read {format_duration(acc.reading_age_seconds)} ago", style=palette.muted)
     bar_width = max(12, min(30, width - 40))
+    label_width = max((len(window.label) for window in acc.windows), default=3)
     for window in acc.windows:
         text.append("\n    ")
-        text.append(f"{window.label:<3} ", style=palette.muted)
+        text.append(f"{window.label:<{label_width}} ", style=palette.muted)
         text.append(bar(window.used_percent, bar_width, palette, tick=view.switch_percent))
         color = palette.severity(window.used_percent, view.switch_percent)
         text.append(f" {window.used_percent:3d}%", style=color)
@@ -491,15 +492,22 @@ def switch_header(provider: str, block: dict, settings: dict, width: int, palett
         moves = "move with a switch" if provider in HOT_RELOAD else "keep their account until they end"
         text.append(f"  · {running} open session{'s' if running != 1 else ''} ({moves})", style=palette.muted)
     threshold = float(settings.get("threshold", 70))
-    bar_width = max(10, min(40, width - 48))
-    for used, minutes, resets_at in (active or {}).get("windows") or []:
-        used = _pct(used)
-        text.append(f"\n         {window_label(minutes if isinstance(minutes, int) else None):>3} ", style=palette.muted)
+    active_windows = [w for w in (active or {}).get("windows") or [] if isinstance(w, list) and len(w) in (3, 4)]
+    labels = [
+        window_label(w[1] if isinstance(w[1], int) else None, w[3] if len(w) == 4 and isinstance(w[3], str) else None)
+        for w in active_windows
+    ]
+    label_width = max((len(lbl) for lbl in labels), default=3)
+    bar_width = max(10, min(40, width - 45 - label_width))
+    for window, label in zip(active_windows, labels, strict=True):
+        used = _pct(window[0])
+        resets_at = window[2]
+        text.append(f"\n         {label:>{label_width}} ", style=palette.muted)
         text.append(bar(used, bar_width, palette, tick=threshold))
         text.append(f" {used if used is not None else '?':>3}%", style=palette.severity(used, threshold))
         if isinstance(resets_at, (int, float)) and resets_at > now:
             text.append(f"  resets {format_duration(resets_at - now)} · {_clock(resets_at)}", style=palette.muted)
-    if active is not None and not active.get("windows"):
+    if active is not None and not active_windows:
         text.append("\n         usage not read yet", style=palette.muted)
     return text
 
@@ -546,11 +554,12 @@ def balance_table(provider: str, block: dict, settings: dict, palette: Palette, 
         value = account.get("score")
         text.append("  score ", style=palette.muted)
         text.append(f"{value:6.1f}" if isinstance(value, (int, float)) else "     -", style=palette.foreground)
-        windows = [w for w in account.get("windows") or [] if isinstance(w, list) and len(w) == 3]
+        windows = [w for w in account.get("windows") or [] if isinstance(w, list) and len(w) in (3, 4)]
         if windows:
             tight = max(windows, key=lambda w: _pct(w[0]) or 0)
             left = f"/{format_duration(tight[2] - now)}" if isinstance(tight[2], (int, float)) and tight[2] > now else ""
-            label = window_label(tight[1] if isinstance(tight[1], int) else None)
+            pool = tight[3] if len(tight) == 4 and isinstance(tight[3], str) else None
+            label = window_label(tight[1] if isinstance(tight[1], int) else None, pool)
             text.append(f"  [{label} {_pct(tight[0])}%{left}]", style=palette.muted)
         flag = account.get("flag")
         if flag:
