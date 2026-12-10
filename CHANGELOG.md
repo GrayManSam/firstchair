@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- Ctrl-C stops the workers. `conduct` handled SIGTERM but not Ctrl-C: with
+  `--limit` above 1 it waited for every running part to finish or time out,
+  and killing it then left the workers running. Ctrl-C now kills every
+  running worker's process group and records the parts as `interrupted by
+  Ctrl-C; worker stopped`, with the rest `not_started`. `delegate` records
+  a job stopped that way as `terminated`. During a `critique` run, Ctrl-C
+  also stops the critics' CLIs at once, instead of waiting for them. The
+  run is saved `interrupted`, and `resume` asks only the unfinished critics.
+- A Copilot account out of AI credits (`session.error` with `errorType`
+  quota, status 402) or rate limited (429) is `rate_limited`, in runs and
+  delegated workers. It was `provider_exit`, which stopped the run instead
+  of handing the stage to another seat or account, and could not be resumed.
+- Claude Code's overloaded (529) and unavailable (503) errors map to
+  `provider_unavailable`, so another seat takes the stage instead of the
+  run failing.
+- Cascade: a judge reply that needed its retry keeps both calls' tokens, and
+  the run total counts calls. A fully measured run with a retry no longer
+  reads `partial` or undercounts.
+- The console's Switch screen no longer crashes on a damaged entry in the
+  switch engine's `state.json`; it reads as not read yet.
+- `status` and `resume` on an unknown run say `no saved run ID` instead of
+  a file-not-found error with the state path, and a malformed ID says so.
+
 ## 0.1.0a10
 
 - Run patterns, inspired by GitHub Copilot Fusion's per-turn plans:
