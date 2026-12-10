@@ -35,6 +35,7 @@ except ImportError:  # No POSIX file locks on this platform.
     fcntl = None  # type: ignore[assignment]
 
 from . import fusion, outcomes
+from .task_text import check_task
 from .delegation import (
     WORKER_FAILURES,
     BRANCH_PREFIX,
@@ -231,8 +232,10 @@ def read_score(path: Path) -> Score:
             raise DelegateError(f"unknown seat {seat}")
         if mode not in MODES:
             raise DelegateError("mode must be read or write")
-        if not isinstance(task, str) or not task.strip():
-            raise DelegateError("task must contain text")
+        try:
+            check_task(task)
+        except ValueError as error:
+            raise DelegateError(f"part {name}: {error}") from None
         timeout = raw.get("timeout")
         if timeout is not None and (
             type(timeout) is bool or not isinstance(timeout, (int, float))

@@ -37,6 +37,7 @@ from pathlib import Path
 
 from . import cswap, outcomes
 from . import consent, fusion, strict_json
+from .task_text import check_task, read_utf8
 from .accounts import CREDENTIAL_OVERRIDES, HOME_VARIABLE, account_environment, claude_failure, list_profiles
 from .agy_json import agy_cached_tokens, forget_agy_conversation, parse_agy_json, parse_agy_result
 from .claude_json import MODEL_NAME, main_model, parse_claude_json
@@ -1482,9 +1483,10 @@ def launch_job(
     ``setup_lock`` serializes the git steps before and after the worker. The
     worker process itself runs outside the lock.
     """
+    # The task is checked before an account is chosen or a worktree made.
+    task = read_task(args)
     repo, provider, env, name, timeout, choice, reason, model, tier = _resolve(args)
     session = session_id(args, create=True)
-    task = read_task(args)
     declared = check_paths(getattr(args, "paths", None))
     job = Job(
         provider=provider, mode=args.mode, name=name, repo=repo,
@@ -1903,17 +1905,18 @@ def resolve_base(repo: Path, base: str | None, with_changes: bool) -> str:
 
 
 def read_task(args: argparse.Namespace) -> str:
-    if args.prompt_file:
-        task = Path(args.prompt_file).read_text(encoding="utf-8")
-    elif args.task == "-" or args.task is None:
-        if sys.stdin.isatty():
-            raise DelegateError("pass a task, --prompt-file, or pipe the task on stdin")
-        task = sys.stdin.read()
-    else:
-        task = args.task
-    if not task.strip():
-        raise DelegateError("task must contain text")
-    return task
+    try:
+        if args.prompt_file:
+            task = read_utf8(Path(args.prompt_file).read_bytes(), f"--prompt-file {args.prompt_file}")
+        elif args.task == "-" or args.task is None:
+            if sys.stdin.isatty():
+                raise DelegateError("pass a task, --prompt-file, or pipe the task on stdin")
+            task = read_utf8(sys.stdin.buffer.read(), "stdin")
+        else:
+            task = args.task
+        return check_task(task)
+    except ValueError as error:
+        raise DelegateError(str(error)) from None
 
 
 def delegate_worktrees(repo: Path) -> list[dict[str, str]]:

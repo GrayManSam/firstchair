@@ -11,6 +11,7 @@ from typing import Any, cast
 
 from . import accounts, describe_version
 from .config import read_synthetic_config
+from .task_text import check_task, read_utf8
 from . import bench, outcomes
 from .conductor import configure_parser as configure_conduct_parser
 from .conductor import execute as execute_conduct
@@ -284,9 +285,8 @@ def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
             result = {"providers": providers}
         elif args.command == "run":
             if args.task == "-":
-                args.task = sys.stdin.read()
-            if not args.task.strip():
-                raise ValueError("task must contain text")
+                args.task = read_utf8(sys.stdin.buffer.read(), "stdin")
+            check_task(args.task)
             if args.effort_preset is not None and args.demo:
                 raise ValueError("--effort-preset picks live providers and cannot run with --demo")
             if not args.demo and args.provider is None and args.effort_preset is None:
