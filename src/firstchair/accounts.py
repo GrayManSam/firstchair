@@ -145,12 +145,9 @@ def claude_failure(stdout: str) -> str:
 
     if consent.detect(str(data.get("result") or "")):
         return consent.CODE
-    status = data.get("api_error_status")
-    if status == 429:
-        return "rate_limited"
-    if status in (401, 403):
-        return "authorization_failed"
-    return "provider_exit"
+    from .claude_json import status_code
+
+    return status_code(data.get("api_error_status")) or "provider_exit"
 
 
 def list_profiles(*, include_cswap: bool = True) -> list[dict[str, str]]:

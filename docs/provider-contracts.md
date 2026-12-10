@@ -294,8 +294,9 @@ release](https://github.com/anthropics/claude-code/releases/tag/v2.1.328) ·
 The parser requires one UTF-8 result object with an explicit success subtype,
 `is_error: false`, and a nonblank `result` string. It reads input and output
 token counts from the result's `usage` object. When `is_error` is true, API status
-429 maps to `rate_limited` and 401 or 403 maps to `authorization_failed`, even on a
-failed process exit. Other failed exits map to `provider_exit`. An invented
+429 maps to `rate_limited`, 401 or 403 maps to `authorization_failed`, and 529
+(overloaded) or 503 maps to `provider_unavailable`, so another seat takes the stage,
+even on a failed process exit. Other failed exits map to `provider_exit`. An invented
 success fixture follows.
 
 ```json
