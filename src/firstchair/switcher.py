@@ -428,6 +428,36 @@ def usage_text(candidate: Candidate) -> str:
 Reader = Callable[[str, str | None], object]
 
 
+def _saved_switches(saved: object) -> dict[str, dict[str, object]]:
+    """Last switches with a finite time and profile names that are text or None."""
+    if not isinstance(saved, dict):
+        return {}
+    kept: dict[str, dict[str, object]] = {}
+    for provider, entry in saved.items():
+        if not isinstance(provider, str) or not isinstance(entry, dict) or not finite(entry.get("at")):
+            continue
+        if not all(entry.get(key) is None or isinstance(entry.get(key), str) for key in ("from", "to")):
+            continue
+        kept[provider] = dict(entry)
+    return kept
+
+
+def _saved_timeline(saved: object) -> dict[str, list[list[object]]]:
+    """Each provider's [time, profile] points, in order, with damaged points dropped."""
+    if not isinstance(saved, dict):
+        return {}
+    kept: dict[str, list[list[object]]] = {}
+    for provider, line in saved.items():
+        if not isinstance(provider, str) or not isinstance(line, list):
+            continue
+        kept[provider] = [
+            [point[0], point[1]] for point in line
+            if isinstance(point, list) and len(point) == 2 and finite(point[0])
+            and (point[1] is None or isinstance(point[1], str))
+        ][-TIMELINE_KEPT:]
+    return kept
+
+
 class Engine:
     """One provider loop over shared files. Every outside call can be replaced in tests."""
 
@@ -440,12 +470,10 @@ class Engine:
         self.reader = reader
         self.emit = emit or (lambda _line: None)
         state = read_state(directory)
-        saved = state.get("last_switch")
-        self.last_switch: dict[str, dict[str, object]] = {
-            str(k): v for k, v in saved.items() if isinstance(v, dict)
-        } if isinstance(saved, dict) else {}
-        timeline = state.get("timeline")
-        self.timeline: dict[str, list[list[object]]] = timeline if isinstance(timeline, dict) else {}
+        # state.json is this engine's own file, but a damaged entry must not stop
+        # every poll: what cannot be read is dropped and rebuilt from live reads.
+        self.last_switch: dict[str, dict[str, object]] = _saved_switches(state.get("last_switch"))
+        self.timeline: dict[str, list[list[object]]] = _saved_timeline(state.get("timeline"))
         self.providers: dict[str, dict[str, object]] = {}
         self.attempted: dict[str, float] = {}
         self.problems: dict[str, str] = {}

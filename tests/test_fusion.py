@@ -356,3 +356,22 @@ class ScoreTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RotationTierTests(unittest.TestCase):
+    def test_rotation_skips_an_account_set_to_another_fusion_tier(self):
+        from unittest import mock
+
+        from firstchair import delegation
+
+        seats = [delegation.Account("copilot", None), delegation.Account("copilot", "work")]
+        with (
+            mock.patch.object(delegation, "list_profiles", return_value=[{"provider": "copilot", "profile": "work"}]),
+            mock.patch.object(delegation.Rotation, "choose", return_value=(seats, [])),
+        ):
+            choice = delegation.choose_account("copilot", accept=lambda account: account.profile == "work")
+            self.assertEqual(choice.account.profile, "work")
+            # None accepted: the best account stays, so the Fusion check can say why.
+            choice = delegation.choose_account("copilot", accept=lambda account: False)
+            self.assertIsNone(choice.account.profile)
+            self.assertIsNone(delegation.choose_account("copilot").account.profile)

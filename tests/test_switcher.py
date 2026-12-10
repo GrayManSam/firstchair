@@ -189,6 +189,22 @@ class EngineTests(unittest.TestCase):
         data = accounts or {"a": windows(90, 10), "b": windows(0, 0)}
         return FakeEngine(self.dir, {"codex": data}, {"codex": active})
 
+    def test_a_damaged_saved_state_does_not_stop_switching(self):
+        for damage in (
+            {"timeline": {"codex": "text"}},
+            {"timeline": {"codex": [None, [1], ["x", "a"], [1.0, 5]]}},
+            {"last_switch": {"codex": {"at": "soon", "from": "a"}}},
+            {"last_switch": {"codex": {"at": float("nan"), "from": "a"}}},
+            {"last_switch": {"codex": {"from": "a", "to": 3}}},
+        ):
+            with self.subTest(damage=damage):
+                (self.dir / "state.json").write_text(json.dumps(damage, allow_nan=True))
+                engine = self.engine()
+                engine.poll(switcher.parse_settings({"providers": ["codex"], "live": True}))
+                state = switcher.read_state(self.dir)
+                self.assertNotIn("error", state["providers"]["codex"])
+                self.assertEqual(engine.uses, [("codex", "b")])
+
     def test_dry_run_logs_what_it_would_do_and_changes_nothing(self):
         engine = self.engine()
         engine.poll(switcher.parse_settings({"providers": ["codex"]}))

@@ -30,7 +30,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -1286,8 +1286,12 @@ class Choice:
     candidates: list[dict[str, object]] | None = None
 
 
-def choose_account(provider: str) -> Choice:
-    """Pick the worker's account from real usage: the default sign-in or a named one."""
+def choose_account(provider: str, accept: Callable[[Account], bool] | None = None) -> Choice:
+    """Pick the worker's account from real usage: the default sign-in or a named one.
+
+    ``accept`` skips usable accounts that cannot take this run. When it accepts
+    none, the best account is still chosen, so the caller's own check can say why.
+    """
     try:
         named = [item["profile"] for item in list_profiles() if item["provider"] == provider]
         seats = [Account(provider, None), *(Account(provider, name) for name in named)]
@@ -1299,7 +1303,8 @@ def choose_account(provider: str) -> Choice:
         raise DelegateError(str(error)) from None
     if not usable:
         raise DelegateError(f"every {provider} account is out of usage")
-    return Choice(usable[0], rotation, candidates)
+    chosen = next((account for account in usable if accept is None or accept(account)), usable[0])
+    return Choice(chosen, rotation, candidates)
 
 
 def _resolve(
@@ -1342,16 +1347,29 @@ def _resolve(
             avoid=frozenset(getattr(args, "avoid", None) or ()),
             team=parse_team(args.lead, _text(getattr(args, "providers", None))),
         )
-    if getattr(args, "rotate_accounts", False):
-        if args.profile is not None:
-            raise DelegateError("--rotate-accounts picks the account; leave out --profile")
-        choice = choose_account(provider)
-    else:
-        choice = Choice(Account(provider, args.profile))
     try:
         model, tier = fusion.resolve(provider, args.model, tier_option)
     except fusion.FusionError as error:
         raise DelegateError(str(error)) from None
+    if getattr(args, "rotate_accounts", False):
+        if args.profile is not None:
+            raise DelegateError("--rotate-accounts picks the account; leave out --profile")
+        accept = None
+        if model == fusion.MODEL and tier is not None:
+            wanted = tier
+
+            def accept(account: Account) -> bool:
+                # Each account has its own fusionTier setting. Skip one set to
+                # another tier rather than refuse a run another account can take.
+                try:
+                    fusion.preflight(worker_environment(provider, account.profile), wanted)
+                except fusion.FusionError:
+                    return False
+                return True
+
+        choice = choose_account(provider, accept=accept)
+    else:
+        choice = Choice(Account(provider, args.profile))
     profile = choice.account.profile
     env = worker_environment(provider, profile)
     if model == fusion.MODEL:
