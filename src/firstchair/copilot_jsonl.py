@@ -116,16 +116,52 @@ def _consent(output: bytes) -> str | None:
     return None
 
 
+# Observed on 1.0.117: an account out of AI credits ends with a ``session.error``
+# whose ``data`` has ``errorType`` "quota" and ``statusCode`` 402. A 429 is a
+# rate limit. Both rest the account so another seat or account takes over.
+OUT_OF_USAGE_TYPES = frozenset({"quota", "rate_limit", "rate_limited"})
+OUT_OF_USAGE_STATUS = frozenset({402, 429})
+
+
+def copilot_failure(output: bytes) -> str | None:
+    """``rate_limited`` when Copilot's own error events say the account is out of usage.
+
+    Only ``error`` and ``session.error`` events count, never assistant text.
+    A question Copilot stopped on (consent.py) wins over the status code.
+    """
+    question = _consent(output)
+    if question:
+        return question
+    for line in output.decode("utf-8", errors="replace").split("\n"):
+        if not line.strip():
+            continue
+        try:
+            event = load_json(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(event, dict) or event.get("type") not in {"error", "session.error"}:
+            continue
+        data = event.get("data")
+        if not isinstance(data, dict):
+            continue
+        kind, status = data.get("errorType"), data.get("statusCode")
+        if (isinstance(kind, str) and kind.lower() in OUT_OF_USAGE_TYPES) or (
+            type(status) is int and status in OUT_OF_USAGE_STATUS
+        ):
+            return "rate_limited"
+    return None
+
+
 def parse_copilot_jsonl(
     output: bytes, *, version: str, returncode: int, usage_file: bytes | None = None,
 ) -> Reply:
     """Extract the reply from the already bounded stdout of one prompt-mode run."""
     check_version("copilot", version)
     if returncode != 0:
-        raise ProviderError(_consent(output) or "provider_exit")
+        raise ProviderError(copilot_failure(output) or "provider_exit")
     events = _events(output)
     if any(event["type"] in {"error", "session.error"} for event in events):
-        raise ProviderError(_consent(output) or "provider_turn_failed")
+        raise ProviderError(copilot_failure(output) or "provider_turn_failed")
     results = [event for event in events if event["type"] == "result"]
     if len(results) != 1 or results[0] is not events[-1]:
         raise ProviderError("malformed_response")

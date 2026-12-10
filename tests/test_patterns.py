@@ -15,6 +15,7 @@ from firstchair.patterns import (
     parse_verdict,
     resolve_team,
 )
+from firstchair.provider import ProviderError
 from firstchair.state_listing import list_runs
 from firstchair.usage import Reply, Usage
 
@@ -542,6 +543,34 @@ class PatternSessionTests(unittest.TestCase):
             "provenance": "measured", "input_tokens": 10, "output_tokens": 5,
         })
 
+
+    def test_a_judge_retry_keeps_the_rejected_calls_tokens(self):
+        lead = _Seat("codex", replies=["draft"])
+        judge = _Seat("claude", replies=["not json", '{"score": 5, "reason": "fine"}'])
+        roles = {"lead": lead, "judge": judge, "escalate": judge}
+        session = PatternSession(lead, judge, (), pattern="cascade", roles=roles)
+        value = TASK
+        for _, step in session.steps():
+            value = step(value)
+        self.assertEqual(value, "draft")
+        self.assertEqual(session.attempted, 3)
+        self.assertEqual(session.stages["judge"]["calls"], 2)
+        self.assertEqual(session.details()["usage"], {
+            "provenance": "measured", "input_tokens": 6, "output_tokens": 3,
+        })
+
+    def test_a_judge_that_fails_twice_still_records_both_calls(self):
+        lead = _Seat("codex", replies=["draft"])
+        judge = _Seat("claude", replies=["not json", "still not json"])
+        roles = {"lead": lead, "judge": judge, "escalate": judge}
+        session = PatternSession(lead, judge, (), pattern="cascade", roles=roles)
+        steps = dict(session.steps())
+        draft = steps["draft"](TASK)
+        with self.assertRaisesRegex(ProviderError, INVALID_VERDICT):
+            steps["judge"](draft)
+        self.assertEqual(session.stages["judge"]["rejected_text"], "not json")
+        self.assertEqual(session.details()["usage"]["input_tokens"], 6)
+        self.assertEqual(session.details()["usage"]["provenance"], "measured")
 
     def test_restored_critique_asks_only_the_unfinished_critic(self):
         lead = _Seat("codex", replies=["final"])

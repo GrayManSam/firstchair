@@ -40,7 +40,7 @@ from .accounts import CREDENTIAL_OVERRIDES, HOME_VARIABLE, account_environment, 
 from .agy_json import agy_cached_tokens, forget_agy_conversation, parse_agy_json, parse_agy_result
 from .claude_json import MODEL_NAME, main_model, parse_claude_json
 from .copilot_jsonl import forget_sessions as forget_copilot_sessions
-from .copilot_jsonl import parse_copilot_jsonl
+from .copilot_jsonl import copilot_failure, parse_copilot_jsonl
 from .copilot_jsonl import parse_usage_file as parse_copilot_usage_file
 from .copilot_jsonl import usage_models as copilot_usage_models
 from .codex_jsonl import CodexUsage, codex_failure, parse_codex_jsonl
@@ -758,6 +758,8 @@ def worker_failure(provider: str, returncode: int | None, runtime_dir: Path) -> 
         return claude_failure(output.decode("utf-8", errors="replace"))
     if provider == "grok":
         return grok_failure(output)
+    if provider == "copilot":
+        return copilot_failure(output) or "provider_exit"
     return "provider_exit"
 
 

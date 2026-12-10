@@ -369,7 +369,12 @@ Invented success stream.
 `type`. The reply is the `content` of the last `assistant.message` whose
 `toolRequests` is empty, and that event's `model` is the model used. A
 single `result` event must come last with `exitCode: 0`. An `error` or
-`session.error` event fails the turn. Token counts are not in the stream:
+`session.error` event fails the turn. One whose `data.errorType` is
+`quota` (an account out of AI credits, `statusCode` 402 on 1.0.117) or
+`rate_limit`, or whose `statusCode` is 402 or 429, maps to `rate_limited`,
+whether or not the process exited 0. The run and delegated workers then rest
+that account, so fallback and rotation can take over and the run can be
+resumed. Token counts are not in the stream:
 `--usage-output-file` writes `modelMetrics.<model>.usage` with
 `inputTokens` (cache reads and writes included), `outputTokens` and
 `cacheReadTokens`, summed over every model. A missing or malformed file is

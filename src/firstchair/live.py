@@ -562,16 +562,44 @@ def _saved_exhausted(exhausted: object) -> list[dict[str, object]]:
     return cleaned
 
 
+def stage_calls(stage: dict[str, object]) -> int:
+    """Model calls a stage's usage covers: 1, or more when the stage asked again (a judge retry)."""
+    calls = stage.get("calls", 1)
+    return calls if type(calls) is int and calls >= 1 else 1
+
+
+def merge_usage(first: dict[str, Any], second: dict[str, Any]) -> dict[str, object]:
+    """The usage of two calls in one stage. Measured only when both were measured."""
+    known = [usage for usage in (first, second) if usage.get("provenance") in {"measured", "partial"}]
+    if not known:
+        return Usage().as_record()
+
+    def add(key: str) -> int | None:
+        values = [usage.get(key) for usage in known if type(usage.get(key)) is int]
+        return sum(values) if values else None
+
+    both = all(usage.get("provenance") == "measured" for usage in (first, second))
+    return {
+        "provenance": "measured" if both else "partial",
+        "input_tokens": add("input_tokens"),
+        "output_tokens": add("output_tokens"),
+    }
+
+
 def total_usage(stages: dict[str, dict[str, object]], attempted: int | None = None) -> dict[str, object]:
-    """Sum measured counts. Mark the total partial when any attempted stage lacks counts."""
-    usages: list[dict[str, Any]] = [stage["usage"] for stage in stages.values()]  # type: ignore[misc]
-    measured = [usage for usage in usages if usage["provenance"] == "measured"]
+    """Sum measured counts. Mark the total partial when any attempted call lacks counts."""
+    entries: list[tuple[dict[str, Any], int]] = [
+        (stage["usage"], stage_calls(stage)) for stage in stages.values()  # type: ignore[misc]
+    ]
+    measured = [(usage, calls) for usage, calls in entries if usage["provenance"] == "measured"]
     if not measured:
         return Usage().as_record()
+    measured_calls = sum(calls for _, calls in measured)
+    all_calls = sum(calls for _, calls in entries)
     return {
-        "provenance": "measured" if len(measured) == max(len(usages), attempted or 0) else "partial",
-        "input_tokens": sum(usage["input_tokens"] for usage in measured),
-        "output_tokens": sum(usage["output_tokens"] for usage in measured),
+        "provenance": "measured" if measured_calls == max(all_calls, attempted or 0) else "partial",
+        "input_tokens": sum(usage["input_tokens"] for usage, _ in measured),
+        "output_tokens": sum(usage["output_tokens"] for usage, _ in measured),
     }
 
 
