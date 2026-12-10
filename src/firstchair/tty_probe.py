@@ -173,13 +173,24 @@ def ask(
             os.write(fd, command.encode())
             time.sleep(0.4)
             os.write(fd, b"\r")
+            sent_at = time.monotonic()
+            confirmed = False
+
             def answer_done() -> bool:
+                nonlocal confirmed
                 screen = screen_text(output[mark:])
                 if consent.detect_switch(screen):
                     raise RateLimitSwitch(consent.detect_switch(screen) or "")
                 if consent.detect(screen):
                     raise ConsentRequired(consent.detect(screen) or "")
-                return answered(screen)
+                if answered(screen):
+                    return True
+                # Grok Build's slash-command completion popup treats the first Enter
+                # as confirming the completion ("enter confirm"); send a second Enter to run it.
+                if not confirmed and time.monotonic() - sent_at >= 0.6 and "enter confirm" in screen.lower():
+                    confirmed = True
+                    os.write(fd, b"\r")
+                return False
 
             if not pump(answer_done):
                 raise ProbeError("no answer to " + command)

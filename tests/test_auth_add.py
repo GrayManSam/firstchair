@@ -121,6 +121,16 @@ class AuthAddTests(unittest.TestCase):
         self.assertEqual((record["source"], record["reason"]), ("auto", "test"))
         self.assertEqual(accounts.current_signin("agy")["profile"], "first")
 
+    def test_agy_add_repairs_existing_folder_missing_signin_file(self) -> None:
+        accounts.profile_home("agy", "scharles", create=True)
+        secret = agy_secret("scharles@example.com", "one")
+        self.keyring.value = secret
+        result = accounts.add_signin("agy", "scharles")
+        self.assertTrue(result["added"])
+        self.assertEqual(result["profile"], "scharles")
+        self.assertEqual((self.root / "agy/scharles/agy-signin.json").read_bytes(), secret)
+        self.assertEqual(accounts.current_signin("agy")["profile"], "scharles")
+
     def test_agy_switch_saves_refreshed_tokens_back_first(self) -> None:
         self.keyring.value = agy_secret("first@example.com", "one", "2026-12-09T10:00:00Z")
         accounts.add_signin("agy")

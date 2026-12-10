@@ -36,16 +36,18 @@ class AccountTests(unittest.TestCase):
             self.assertEqual(main(["auth", "list"]), 0)
         self.assertEqual(len(json.loads(output.getvalue())["profiles"]), 6)
 
-    def test_device_auth_uses_native_commands_for_codex_and_grok(self):
-        for provider in ("codex", "grok"):
+    def test_device_auth_is_default_for_named_profiles_and_web_opts_in(self):
+        for provider, flag in (("codex", "--device-auth"), ("grok", "--device-auth"), ("copilot", "--device-code")):
             with (
                 patch("firstchair.accounts.shutil.which", return_value="/fake/" + provider),
                 patch("firstchair.accounts.sys.stdin.isatty", return_value=True),
                 patch("firstchair.accounts.subprocess.run") as run,
             ):
                 run.return_value.returncode = 0
-                self.assertEqual(main(["auth", "login", provider, "work", "--device-auth"]), 0)
-                self.assertEqual(run.call_args.args[0], (provider, "login", "--device-auth"))
+                self.assertEqual(main(["auth", "login", provider, "work"]), 0)
+                self.assertEqual(run.call_args.args[0], (provider, "login", flag))
+                self.assertEqual(main(["auth", "login", provider, "work", "--web"]), 0)
+                self.assertEqual(run.call_args.args[0], (provider, "login"))
 
     def test_a_fresh_sign_in_ends_the_account_rest(self):
         from firstchair import rotation

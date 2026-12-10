@@ -1195,7 +1195,10 @@ def add_signin(provider: str, name: str | None = None) -> dict[str, object]:
         taken = {item.name for item in folder.iterdir() if item.is_dir()}
         chosen = name or _name_for(identity.email, taken)
         if chosen in taken:
-            raise ValueError(f"profile {chosen} already exists and holds another account; pick another NAME")
+            existing = _read_auth(folder / chosen / auth_file(provider), follow=False)
+            existing_id = identify(provider, existing[0]) if existing else None
+            if existing_id is not None and not existing_id.matches(identity):
+                raise ValueError(f"profile {chosen} already exists and holds another account; pick another NAME")
         data = current[0]
         if provider == "copilot":
             _, config = split_jsonc(data)
@@ -1336,7 +1339,12 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     login.add_argument("provider", choices=LOGIN)
     login.add_argument("profile")
     login.add_argument(
-        "--device-auth", action="store_true", help="Use device-code sign-in over SSH (Codex, Grok and Copilot)",
+        "--device-auth", action="store_true",
+        help="Use device-code sign-in (default for named Codex, Grok and Copilot profiles)",
+    )
+    login.add_argument(
+        "--web", action="store_true",
+        help="Open the default browser instead of device-code sign-in (may reuse existing browser cookies)",
     )
     add = commands.add_parser(
         "add", help="Save the account you just signed in with as a named account (like cswap add)",
@@ -1414,7 +1422,7 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     watch.add_argument("--margin", type=int, metavar="PCT", help="How much higher a score must be to move (default 25)")
     watch.add_argument("--dwell", type=int, metavar="SECONDS", help="Least time between balance moves (default 300)")
     watch.add_argument("--poll", type=int, metavar="SECONDS", help="Seconds between polls (15-3600; default 60)")
-    watch.add_argument("--provider", action="append", choices=("codex", "grok", "copilot"),
+    watch.add_argument("--provider", action="append", choices=("codex", "grok", "copilot", "agy"),
                        help="Watch only these providers (saved; repeatable)")
     watch.add_argument("--weight", action="append", metavar="PROVIDER:PROFILE=N",
                        help="Multiply an account's score by N (0 never moves to it; saved)")
@@ -1596,11 +1604,53 @@ def execute(args: argparse.Namespace) -> int:
         env = account_environment(provider, args.profile, create=login) if args.profile is not None else None
         with tempfile.TemporaryDirectory(prefix="firstchair-auth-") as cwd:
             if login:
+                if provider == "agy":
+                    # Save the current keyring sign-in back into its profile first so no refreshed token is lost.
+                    with contextlib.suppress(OSError, ValueError):
+                        sync_signin("agy")
                 if provider in LOGIN_HINTS:
                     print(LOGIN_HINTS[provider], file=sys.stderr)
-                command = (*LOGIN[provider], DEVICE_AUTH[provider]) if args.device_auth else LOGIN[provider]
+                use_device = provider in DEVICE_AUTH and (args.device_auth or not getattr(args, "web", False))
+                if use_device and not args.device_auth:
+                    print(
+                        f"Using device-code login for {provider}:{args.profile} so your default browser's "
+                        f"existing session doesn't auto-sign-in the wrong account. Open the link in an "
+                        f"incognito window or the browser profile for {args.profile} (pass --web to open "
+                        f"the default browser).",
+                        file=sys.stderr,
+                    )
+                command = (*LOGIN[provider], DEVICE_AUTH[provider]) if use_device else LOGIN[provider]
                 if subprocess.run(command, cwd=cwd, env=env, umask=0o077).returncode != 0:
                     return 1
+                if provider == "agy":
+                    from . import agy_signin
+
+                    secret = agy_signin.read()
+                    if secret is None or agy_signin.email(secret) is None:
+                        print(
+                            "Warning: Antigravity did not leave a sign-in in the keyring; "
+                            f"profile {args.profile} has no saved agy-signin.json.",
+                            file=sys.stderr,
+                        )
+                    else:
+                        _write_private(profile_home("agy", args.profile, create=True) / agy_signin.FILE, secret)
+                if provider in SWITCHABLE:
+                    saved = _read_auth(profile_home(provider, args.profile) / auth_file(provider), follow=False)
+                    signed_id = identify(provider, saved[0]) if saved else None
+                    if signed_id is not None:
+                        who = signed_id.email or "unknown"
+                        print(f"Signed in {provider}:{args.profile} as {who}.", file=sys.stderr)
+                        dups = [
+                            other_name for other_name, _, known in _profile_identities(provider)
+                            if other_name != args.profile and known.matches(signed_id)
+                        ]
+                        if dups:
+                            print(
+                                f"Warning: {who} is already saved as {', '.join(dups)}. "
+                                f"If you meant a different account for {args.profile}, sign in again using "
+                                f"an incognito window or another browser profile.",
+                                file=sys.stderr,
+                            )
                 from . import rotation  # Imported here: rotation imports this module.
 
                 # A fresh sign-in ends a rest that a refused sign-in started.
