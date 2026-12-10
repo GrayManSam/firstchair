@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
-from .live import PROVIDERS, LiveProvider, LiveSession
+from .live import PROVIDERS, LiveProvider, LiveSession, cancel_running_asks, merge_usage
 from .parallel import run_bounded
 from .provider import ProviderError
 from .strict_json import load_json
@@ -362,9 +362,15 @@ class PatternSession(LiveSession):
             # One retry with a stricter reminder. A second bad reply fails the run;
             # it is never read as an accept.
             rejected = text
+            rejected_usage = self.stages["judge"]["usage"]
             retried = True
             text = self._ask("judge", JUDGE_RETRY_NOTE + prompt, seat, avoid=self.lead.provider)
-            self.stages["judge"]["rejected_text"] = rejected
+            # The rejected reply was a real model call: keep its tokens in the stage.
+            stage = self.stages["judge"]
+            stage.update(
+                rejected_text=rejected, calls=2,
+                usage=merge_usage(rejected_usage, stage["usage"]),  # type: ignore[arg-type]
+            )
             try:
                 verdict = parse_verdict(text)
             except ValueError:
@@ -404,7 +410,8 @@ class PatternSession(LiveSession):
         pending = [(role, seat) for role, seat in self.critic_seats() if role not in self.stages]
         calls = [partial(self._ask, role, prompt, seat, self.lead.provider) for role, seat in pending]
         if calls:
-            run_bounded(calls, limit=len(calls))
+            # Ctrl-C reaches only this thread: stop the critics' CLIs too.
+            run_bounded(calls, limit=len(calls), on_interrupt=cancel_running_asks)
         return "\n\n".join(
             f"### Critic {role.removeprefix('critic-')} ({self.stages[role]['provider']})\n"
             f"{str(self.stages[role]['text']).strip()}"

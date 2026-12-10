@@ -271,3 +271,25 @@ run_workflow("synthetic task", Path(sys.argv[1]), str, lambda _: input(), str)
             saved = json.loads(record_path(state_dir, record["run_id"]).read_text(encoding="utf-8"))
             self.assertEqual(saved["status"], "failed")
             self.assertEqual(saved["error"], "authorization_failed")
+
+
+class RunIdMessageTests(unittest.TestCase):
+    def test_unknown_and_malformed_run_ids_name_the_run_not_a_path(self):
+        import contextlib
+        import io
+
+        from firstchair.cli import main
+
+        with tempfile.TemporaryDirectory() as folder:
+            missing = str(uuid4())
+            for command in ("status", "resume"):
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
+                    code = main(["--state-dir", folder, "--session", "fixture", command, missing])
+                self.assertEqual(code, 1)
+                error = json.loads(stderr.getvalue())["error"]
+                self.assertEqual(error, f"no saved run {missing}; firstchair runs lists saved runs")
+                self.assertNotIn(folder, error)
+            for bad in ("not-a-uuid", "", missing.upper()):
+                with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "canonical UUID"):
+                    record_path(Path(folder), bad)

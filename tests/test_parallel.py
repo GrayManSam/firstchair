@@ -238,3 +238,39 @@ def _pool_threads() -> list[threading.Thread]:
         thread for thread in threading.enumerate()
         if thread.name.startswith("firstchair-parallel")
     ]
+
+
+class InterruptTests(unittest.TestCase):
+    def test_an_interrupt_stops_the_calls_in_flight_and_wins(self):
+        import os
+        import signal
+        import time
+
+        release = threading.Event()
+        started = threading.Barrier(3)
+        stopped = []
+
+        def slow():
+            started.wait(5)
+            # Ends only when on_interrupt releases it, as a cancelled CLI does.
+            if not release.wait(20):
+                return "finished on its own"
+            raise RuntimeError("stopped")
+
+        def stop():
+            stopped.append(True)
+            release.set()
+
+        def interrupt():
+            started.wait(5)
+            time.sleep(0.2)
+            os.kill(os.getpid(), signal.SIGINT)
+
+        if threading.current_thread() is not threading.main_thread():
+            self.skipTest("a signal reaches only the main thread")
+        threading.Thread(target=interrupt, daemon=True).start()
+        clock = time.monotonic()
+        with self.assertRaises(KeyboardInterrupt):
+            run_bounded([slow, slow], limit=2, on_interrupt=stop)
+        self.assertEqual(stopped, [True])
+        self.assertLess(time.monotonic() - clock, 10)

@@ -73,7 +73,11 @@ class ClaudeJsonTests(unittest.TestCase):
                 (429, "rate_limited"),
                 (401, "authorization_failed"),
                 (403, "authorization_failed"),
+                (529, "provider_unavailable"),
+                (503, "provider_unavailable"),
                 (500, "provider_exit" if returncode else "provider_turn_failed"),
+                ("529", "provider_exit" if returncode else "provider_turn_failed"),
+                (True, "provider_exit" if returncode else "provider_turn_failed"),
             ):
                 with self.subTest(returncode=returncode, status=status):
                     result = {**SUCCESS, "is_error": True, "api_error_status": status}

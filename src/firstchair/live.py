@@ -11,7 +11,7 @@ import os
 import shutil
 import subprocess
 import threading
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -257,9 +257,9 @@ class LiveProvider:
                     if use_stdin:
                         request.write(payload)
                         request.seek(0)
-                    returncode, output = asyncio.run(
+                    returncode, output = asyncio.run(_tracked(
                         _bounded(argv, request, self.limits.output_bytes, cwd, env, timeout, timeout_error)
-                    )
+                    ))
                 if self.provider == "agy":
                     # Antigravity saves each headless run as a conversation; drop this one.
                     forget_agy_conversation(argv[0], env, output)
@@ -274,6 +274,39 @@ class LiveProvider:
         except OSError:
             raise ProviderError("provider_unavailable") from None
         return _PARSERS[self.provider](output, version=version, returncode=returncode)
+
+
+# Asks in flight in this process, so a Ctrl-C in the main thread can stop the
+# ones running in worker threads (parallel critics), which never see it.
+_RUNNING: set[tuple[asyncio.AbstractEventLoop, asyncio.Task[Any]]] = set()
+_RUNNING_LOCK = threading.Lock()
+
+
+async def _tracked[T](work: Awaitable[T]) -> T:
+    task = asyncio.current_task()
+    assert task is not None
+    entry = (asyncio.get_running_loop(), task)
+    with _RUNNING_LOCK:
+        _RUNNING.add(entry)
+    try:
+        return await work
+    finally:
+        with _RUNNING_LOCK:
+            _RUNNING.discard(entry)
+
+
+def cancel_running_asks() -> int:
+    """Cancel every ask in flight. Each kills and reaps its process group. Returns how many."""
+    with _RUNNING_LOCK:
+        entries = list(_RUNNING)
+    cancelled = 0
+    for loop, task in entries:
+        try:
+            loop.call_soon_threadsafe(task.cancel)
+        except RuntimeError:  # Its loop closed after the snapshot: it already ended.
+            continue
+        cancelled += 1
+    return cancelled
 
 
 async def _bounded(
@@ -562,16 +595,44 @@ def _saved_exhausted(exhausted: object) -> list[dict[str, object]]:
     return cleaned
 
 
+def stage_calls(stage: dict[str, object]) -> int:
+    """Model calls a stage's usage covers: 1, or more when the stage asked again (a judge retry)."""
+    calls = stage.get("calls", 1)
+    return calls if type(calls) is int and calls >= 1 else 1
+
+
+def merge_usage(first: dict[str, Any], second: dict[str, Any]) -> dict[str, object]:
+    """The usage of two calls in one stage. Measured only when both were measured."""
+    known = [usage for usage in (first, second) if usage.get("provenance") in {"measured", "partial"}]
+    if not known:
+        return Usage().as_record()
+
+    def add(key: str) -> int | None:
+        values = [usage.get(key) for usage in known if type(usage.get(key)) is int]
+        return sum(values) if values else None
+
+    both = all(usage.get("provenance") == "measured" for usage in (first, second))
+    return {
+        "provenance": "measured" if both else "partial",
+        "input_tokens": add("input_tokens"),
+        "output_tokens": add("output_tokens"),
+    }
+
+
 def total_usage(stages: dict[str, dict[str, object]], attempted: int | None = None) -> dict[str, object]:
-    """Sum measured counts. Mark the total partial when any attempted stage lacks counts."""
-    usages: list[dict[str, Any]] = [stage["usage"] for stage in stages.values()]  # type: ignore[misc]
-    measured = [usage for usage in usages if usage["provenance"] == "measured"]
+    """Sum measured counts. Mark the total partial when any attempted call lacks counts."""
+    entries: list[tuple[dict[str, Any], int]] = [
+        (stage["usage"], stage_calls(stage)) for stage in stages.values()  # type: ignore[misc]
+    ]
+    measured = [(usage, calls) for usage, calls in entries if usage["provenance"] == "measured"]
     if not measured:
         return Usage().as_record()
+    measured_calls = sum(calls for _, calls in measured)
+    all_calls = sum(calls for _, calls in entries)
     return {
-        "provenance": "measured" if len(measured) == max(len(usages), attempted or 0) else "partial",
-        "input_tokens": sum(usage["input_tokens"] for usage in measured),
-        "output_tokens": sum(usage["output_tokens"] for usage in measured),
+        "provenance": "measured" if measured_calls == max(all_calls, attempted or 0) else "partial",
+        "input_tokens": sum(usage["input_tokens"] for usage, _ in measured),
+        "output_tokens": sum(usage["output_tokens"] for usage, _ in measured),
     }
 
 

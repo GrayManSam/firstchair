@@ -524,6 +524,23 @@ class DelegateTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("no delegate worktree", error)
 
+    def test_ctrl_c_stops_the_worker_and_records_it_terminated(self):
+        with mock.patch.object(delegate, "run_worker", side_effect=delegate.Interrupted):
+            code, _, error = self._main("run", "codex", "x", "--mode", "write", "--name", "ctrl-c")
+        self.assertEqual(code, 2)
+        self.assertIn("interrupted by Ctrl-C", error)
+        self.assertEqual(self._records()["ctrl-c"]["status"], "terminated")
+
+    def test_stop_signals_restores_the_previous_handlers(self):
+        import signal
+
+        before = (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
+        with delegate.stop_signals():
+            self.assertIs(signal.getsignal(signal.SIGINT), delegate._on_sigint)
+            with self.assertRaises(delegate.Interrupted):
+                signal.raise_signal(signal.SIGINT)
+        self.assertEqual((signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)), before)
+
     def test_stopped_job_leaves_a_record_and_a_start_that_fails_leaves_none(self):
         with mock.patch.object(delegate, "run_worker", side_effect=delegate.Terminated):
             code, _, error = self._main("run", "codex", "x", "--mode", "write", "--name", "stopped")

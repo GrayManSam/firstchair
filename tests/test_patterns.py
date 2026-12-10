@@ -15,6 +15,7 @@ from firstchair.patterns import (
     parse_verdict,
     resolve_team,
 )
+from firstchair.provider import ProviderError
 from firstchair.state_listing import list_runs
 from firstchair.usage import Reply, Usage
 
@@ -79,6 +80,12 @@ if kind == "judge":
     else:
         number = 4 if score == "invalid_once" else int(score)
         text = json.dumps({"score": number, "reason": f"reason from {provider}"})
+
+if os.environ.get("FIRSTCHAIR_TEST_SLEEP") == kind:
+    # A stage that hangs, for interrupt tests. The test reads this pid.
+    (fixture / f"pid-{provider}").write_text(str(os.getpid()), encoding="utf-8")
+    import time
+    time.sleep(60)
 
 failing = os.environ.get("FIRSTCHAIR_TEST_FAIL", "")
 if failing == f"{provider}:{kind}":
@@ -255,6 +262,37 @@ class PatternCLITests(unittest.TestCase):
         self.assertEqual(roles, {("codex", ("lead",)), ("claude", ("critic-1",)), ("grok", ("critic-2",))})
         stdout, _ = self.cli("status", record["run_id"])
         self.assertEqual(json.loads(stdout), record)
+
+    def test_ctrl_c_during_parallel_critics_stops_their_clis(self):
+        import signal
+        import threading
+        import time
+
+        if threading.current_thread() is not threading.main_thread():
+            self.skipTest("a signal reaches only the main thread")
+        pids = [self.fixture / "pid-claude", self.fixture / "pid-grok"]
+
+        def interrupt():
+            deadline = time.monotonic() + 30
+            while not all(path.exists() for path in pids) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            time.sleep(0.2)
+            os.kill(os.getpid(), signal.SIGINT)
+
+        threading.Thread(target=interrupt, daemon=True).start()
+        clock = time.monotonic()
+        with patch.dict(os.environ, {"FIRSTCHAIR_TEST_SLEEP": "critic"}):
+            record, _ = self.run_task(
+                "--pattern", "critique", "--provider", "codex", "--critic", "claude", "--critic", "grok",
+                expected=1,
+            )
+        # The critics sleep for 60 seconds; Ctrl-C must not wait for them.
+        self.assertLess(time.monotonic() - clock, 30)
+        self.assertEqual(record["status"], "interrupted")
+        self.assertNotIn("critic-1", record["stages"])
+        for path in pids:
+            with self.assertRaises(ProcessLookupError):
+                os.kill(int(path.read_text(encoding="utf-8")), 0)
 
     def test_critics_are_capped_at_three(self):
         _, stderr = self.cli(
@@ -542,6 +580,34 @@ class PatternSessionTests(unittest.TestCase):
             "provenance": "measured", "input_tokens": 10, "output_tokens": 5,
         })
 
+
+    def test_a_judge_retry_keeps_the_rejected_calls_tokens(self):
+        lead = _Seat("codex", replies=["draft"])
+        judge = _Seat("claude", replies=["not json", '{"score": 5, "reason": "fine"}'])
+        roles = {"lead": lead, "judge": judge, "escalate": judge}
+        session = PatternSession(lead, judge, (), pattern="cascade", roles=roles)
+        value = TASK
+        for _, step in session.steps():
+            value = step(value)
+        self.assertEqual(value, "draft")
+        self.assertEqual(session.attempted, 3)
+        self.assertEqual(session.stages["judge"]["calls"], 2)
+        self.assertEqual(session.details()["usage"], {
+            "provenance": "measured", "input_tokens": 6, "output_tokens": 3,
+        })
+
+    def test_a_judge_that_fails_twice_still_records_both_calls(self):
+        lead = _Seat("codex", replies=["draft"])
+        judge = _Seat("claude", replies=["not json", "still not json"])
+        roles = {"lead": lead, "judge": judge, "escalate": judge}
+        session = PatternSession(lead, judge, (), pattern="cascade", roles=roles)
+        steps = dict(session.steps())
+        draft = steps["draft"](TASK)
+        with self.assertRaisesRegex(ProviderError, INVALID_VERDICT):
+            steps["judge"](draft)
+        self.assertEqual(session.stages["judge"]["rejected_text"], "not json")
+        self.assertEqual(session.details()["usage"]["input_tokens"], 6)
+        self.assertEqual(session.details()["usage"]["provenance"], "measured")
 
     def test_restored_critique_asks_only_the_unfinished_critic(self):
         lead = _Seat("codex", replies=["final"])

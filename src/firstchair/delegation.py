@@ -30,6 +30,7 @@ import tempfile
 import threading
 import time
 import uuid
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -40,7 +41,7 @@ from .accounts import CREDENTIAL_OVERRIDES, HOME_VARIABLE, account_environment, 
 from .agy_json import agy_cached_tokens, forget_agy_conversation, parse_agy_json, parse_agy_result
 from .claude_json import MODEL_NAME, main_model, parse_claude_json
 from .copilot_jsonl import forget_sessions as forget_copilot_sessions
-from .copilot_jsonl import parse_copilot_jsonl
+from .copilot_jsonl import copilot_failure, parse_copilot_jsonl
 from .copilot_jsonl import parse_usage_file as parse_copilot_usage_file
 from .copilot_jsonl import usage_models as copilot_usage_models
 from .codex_jsonl import CodexUsage, codex_failure, parse_codex_jsonl
@@ -560,8 +561,44 @@ class Terminated(Exception):
     """SIGTERM reached the controller while a worker was running."""
 
 
+class Interrupted(Terminated):
+    """Ctrl-C (SIGINT) reached the controller while a worker was running."""
+
+
 def _on_sigterm(signum: int, frame: object) -> None:
     raise Terminated
+
+
+def _on_sigint(signum: int, frame: object) -> None:
+    raise Interrupted
+
+
+TERMINATED_TEXT = "terminated by SIGTERM; worker stopped"
+INTERRUPTED_TEXT = "interrupted by Ctrl-C; worker stopped"
+
+
+def stopped_text(error: Terminated) -> str:
+    return INTERRUPTED_TEXT if isinstance(error, Interrupted) else TERMINATED_TEXT
+
+
+@contextlib.contextmanager
+def stop_signals() -> Iterator[None]:
+    """SIGTERM and Ctrl-C both stop the workers through Terminated. Main thread only.
+
+    Workers run in their own sessions, so a terminal Ctrl-C reaches only the
+    controller. Without this, Ctrl-C would leave them running.
+    """
+    previous_term = signal.signal(signal.SIGTERM, _on_sigterm)
+    try:
+        previous_int = signal.signal(signal.SIGINT, _on_sigint)
+    except BaseException:
+        signal.signal(signal.SIGTERM, previous_term)
+        raise
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous_int)
+        signal.signal(signal.SIGTERM, previous_term)
 
 
 def _wait(process: subprocess.Popen[bytes], timeout: float, stop: threading.Event | None) -> int:
@@ -758,6 +795,8 @@ def worker_failure(provider: str, returncode: int | None, runtime_dir: Path) -> 
         return claude_failure(output.decode("utf-8", errors="replace"))
     if provider == "grok":
         return grok_failure(output)
+    if provider == "copilot":
+        return copilot_failure(output) or "provider_exit"
     return "provider_exit"
 
 
@@ -1364,13 +1403,11 @@ def dispatch(args: argparse.Namespace) -> int:
     output = Path(args.output) if getattr(args, "output", None) else None
     if output is not None and not output.parent.is_dir():
         raise DelegateError(f"--output directory {output.parent} does not exist")
-    previous = signal.signal(signal.SIGTERM, _on_sigterm)
     try:
-        code, summary = launch_job(args)
-    except Terminated:
-        raise DelegateError("terminated by SIGTERM; worker stopped") from None
-    finally:
-        signal.signal(signal.SIGTERM, previous)
+        with stop_signals():
+            code, summary = launch_job(args)
+    except Terminated as error:
+        raise DelegateError(stopped_text(error)) from None
     text = json.dumps(summary, indent=2)
     if output is not None:
         # The reply is in here, so only the owner may read the file.

@@ -100,8 +100,10 @@ The conductor starts another Grok process when the seat is `self`.
       `model_used`: a requested model, or Codex's default from `app-server`.
 - [ ] Read the model Codex and Antigravity actually used, if a later CLI
       version names it in its output.
-- [ ] Recognize Grok, Copilot and Antigravity out-of-usage output, and
-      Copilot and Antigravity refused sign-ins, once each has been seen.
+- [x] Recognize Copilot's out-of-usage output: on 1.0.117 a `session.error`
+      with `errorType` quota and `statusCode` 402 (or a 429) is `rate_limited`.
+- [ ] Recognize Grok and Antigravity out-of-usage output, and Copilot and
+      Antigravity refused sign-ins, once each has been seen.
 - [x] Report outcomes by provider, model, effort and kind, with sample sizes
       and intervals (`firstchair stats`).
 - [ ] Show the report in the console.

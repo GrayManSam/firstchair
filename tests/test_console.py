@@ -739,3 +739,24 @@ class SwitchScreenTest(ConsoleAppTest):
             self.assertNotEqual(json.loads((directory / "settings.json").read_text()).get("live"), True)
 
         self._run(scenario)
+
+
+@unittest.skipIf(textual is None, "the console needs the tui extra")
+class SwitchPanelDataTest(unittest.TestCase):
+    def test_a_damaged_state_entry_reads_as_not_read_yet(self):
+        from firstchair.console.render import switch_panel
+        from firstchair.console.theme import DARK, Palette
+
+        palette = Palette.from_theme(DARK)
+        for junk in (None, [], "text", 5):
+            view = {
+                "state": {"providers": {"codex": junk}, "activity": {"codex": junk}, "at": 1.0},
+                "settings": {"providers": ["codex"], "poll_seconds": 60},
+                "pid": None,
+                "events": [],
+            }
+            with self.subTest(junk=junk):
+                self.assertIn("not read yet", switch_panel(view, 100, palette).plain)
+        self.assertIn("codex", switch_panel(
+            {"state": "damaged", "settings": {"providers": ["codex"]}}, 100, palette,
+        ).plain)

@@ -21,6 +21,22 @@ ERROR_SUBTYPES = (
 )
 
 
+# The API status Claude Code reports with a failed result, as a code. 429 is out
+# of usage; 529 (overloaded) and 503 pass on their own, so another seat takes the
+# stage instead of the run failing.
+API_STATUS_CODES = {
+    429: "rate_limited",
+    401: "authorization_failed",
+    403: "authorization_failed",
+    503: "provider_unavailable",
+    529: "provider_unavailable",
+}
+
+
+def status_code(status: object) -> str | None:
+    return API_STATUS_CODES.get(status) if type(status) is int else None
+
+
 def parse_claude_json(output: bytes, *, version: str, returncode: int) -> Reply:
     """Extract a reply from the already bounded stdout of one JSON-mode run."""
     check_version("claude", version)
@@ -35,11 +51,9 @@ def parse_claude_json(output: bytes, *, version: str, returncode: int) -> Reply:
     if result.get("is_error") is True:
         if consent.detect(str(result.get("result") or "")):
             raise ProviderError(consent.CODE)
-        status = result.get("api_error_status")
-        if status == 429:
-            raise ProviderError("rate_limited")
-        if status in (401, 403):
-            raise ProviderError("authorization_failed")
+        code = status_code(result.get("api_error_status"))
+        if code is not None:
+            raise ProviderError(code)
     if returncode != 0:
         raise ProviderError("provider_exit")
 

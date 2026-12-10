@@ -10,7 +10,10 @@ _MIN_LIMIT = 1
 _MAX_LIMIT = 8
 
 
-def run_bounded(calls: Sequence[Callable[[], T]], *, limit: int) -> list[T]:
+def run_bounded(
+    calls: Sequence[Callable[[], T]], *, limit: int,
+    on_interrupt: Callable[[], object] | None = None,
+) -> list[T]:
     """Run callables with at most `limit` in flight. Return results in input order.
 
     `limit` must be an int from 1 through 8. Booleans are rejected. `calls` may
@@ -19,6 +22,10 @@ def run_bounded(calls: Sequence[Callable[[], T]], *, limit: int) -> list[T]:
     raises, no later wave is started. Calls already in that wave finish. The
     first exception in input order is then raised. The pool is shut down before
     this function returns or raises.
+
+    A KeyboardInterrupt reaches only the calling thread. Then `on_interrupt`
+    runs, so it can stop the calls in flight, and the interrupt is raised
+    once they end, ahead of any other error.
     """
     if type(limit) is not int or not _MIN_LIMIT <= limit <= _MAX_LIMIT:
         raise ValueError("limit must be an int from 1 through 8")
@@ -39,6 +46,18 @@ def run_bounded(calls: Sequence[Callable[[], T]], *, limit: int) -> list[T]:
             for future in futures:
                 try:
                     value = future.result()
+                except KeyboardInterrupt as exc:
+                    if not isinstance(wave_error, KeyboardInterrupt) and on_interrupt is not None:
+                        on_interrupt()
+                    wave_error = exc
+                    # Collect the rest of the wave; a call stopped by on_interrupt ends soon.
+                    for rest in futures:
+                        if not rest.done():
+                            try:
+                                rest.result()
+                            except BaseException:
+                                pass
+                    break
                 except BaseException as exc:
                     if wave_error is None:
                         wave_error = exc

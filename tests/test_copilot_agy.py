@@ -68,6 +68,40 @@ class CopilotReplyTests(unittest.TestCase):
             with self.subTest(label), self.assertRaisesRegex(ProviderError, error):
                 parse_copilot_jsonl(output, version=COPILOT, returncode=code)
 
+    def test_an_account_out_of_credits_is_rate_limited(self):
+        # The observed 1.0.117 quota path, with synthetic text.
+        out_of_credits = jsonl(
+            {"type": "session.start", "data": {}},
+            {"type": "model.call_failure", "data": {"statusCode": 402}},
+            {"type": "session.error", "data": {"errorType": "quota", "statusCode": 402, "message": "synthetic"}},
+            {"type": "result", "exitCode": 1},
+        )
+        rate_limited = jsonl({"type": "session.error", "data": {"errorType": "other", "statusCode": 429}},
+                             {"type": "result", "exitCode": 1})
+        for label, output in (("quota", out_of_credits), ("429", rate_limited)):
+            for code in (1, 0):
+                with self.subTest(label, code=code), self.assertRaisesRegex(ProviderError, "rate_limited"):
+                    parse_copilot_jsonl(output, version=COPILOT, returncode=code)
+
+    def test_quota_words_in_a_reply_or_another_error_are_not_out_of_credits(self):
+        quoted = jsonl(message("errorType quota statusCode 402"), {"type": "error", "data": {"statusCode": 500}},
+                       {"type": "result", "exitCode": 1})
+        with self.assertRaisesRegex(ProviderError, "provider_exit"):
+            parse_copilot_jsonl(quoted, version=COPILOT, returncode=1)
+
+    def test_a_copilot_worker_out_of_credits_rests_the_account(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as folder:
+            runtime = Path(folder)
+            (runtime / "stdout.log").write_bytes(jsonl(
+                {"type": "session.error", "data": {"errorType": "quota", "statusCode": 402}},
+                {"type": "result", "exitCode": 1},
+            ))
+            self.assertEqual(delegate.worker_failure("copilot", 1, runtime), "rate_limited")
+            (runtime / "stdout.log").write_bytes(jsonl({"type": "result", "exitCode": 1}))
+            self.assertEqual(delegate.worker_failure("copilot", 1, runtime), "provider_exit")
+
     def test_an_unsupported_version_is_refused(self):
         with self.assertRaises(ProviderError):
             parse_copilot_jsonl(jsonl(message("x"), DONE), version="9.0.0", returncode=0)

@@ -593,12 +593,17 @@ def activity_block(provider: str, data: dict, palette: Palette, now: float) -> T
     return text
 
 
+def _as_dict(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
 def switch_panel(view: dict, width: int, palette: Palette) -> Text:
     """The top of the Switch screen: providers, mode, balance, activity."""
-    state, settings = view.get("state") or {}, view.get("settings") or {}
+    state, settings = _as_dict(view.get("state")), _as_dict(view.get("settings"))
     now = time.time()
-    providers = state.get("providers") if isinstance(state.get("providers"), dict) else {}
-    activity = state.get("activity") if isinstance(state.get("activity"), dict) else {}
+    # state.json is the engine's file; an entry that is not an object reads as not read yet.
+    providers = {key: value for key, value in _as_dict(state.get("providers")).items() if isinstance(value, dict)}
+    activity = {key: value for key, value in _as_dict(state.get("activity")).items() if isinstance(value, dict)}
     watched = [p for p in settings.get("providers", ()) if isinstance(p, str)]
     blocks: list[Text] = []
     for provider in watched:

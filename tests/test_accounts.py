@@ -101,7 +101,10 @@ class AccountTests(unittest.TestCase):
 
 class ClaudeFailureTests(unittest.TestCase):
     def test_structured_rate_limit_and_authorization(self):
-        for status, reason in ((429, "rate_limited"), (401, "authorization_failed")):
+        for status, reason in (
+            (429, "rate_limited"), (401, "authorization_failed"), (529, "provider_unavailable"),
+            (500, "provider_exit"), ("429", "provider_exit"),
+        ):
             payload = {"type": "result", "is_error": True, "api_error_status": status}
             self.assertEqual(claude_failure(json.dumps(payload)), reason)
         self.assertEqual(claude_failure("429 in unstructured output"), "provider_exit")

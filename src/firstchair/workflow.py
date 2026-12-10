@@ -51,7 +51,10 @@ def record_pattern(record: dict[str, object]) -> str:
 
 
 def record_path(state_dir: Path, run_id: str) -> Path:
-    parsed = UUID(run_id)
+    try:
+        parsed = UUID(run_id)
+    except (ValueError, TypeError, AttributeError):
+        raise ValueError("run ID must be a canonical UUID; firstchair runs lists saved runs") from None
     if str(parsed) != run_id:
         raise ValueError("run ID must be a canonical UUID")
     return state_dir / f"{parsed}.json"
