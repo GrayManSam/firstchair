@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0a11
+
 - Ctrl-C stops the workers. `conduct` handled SIGTERM but not Ctrl-C: with
   `--limit` above 1 it waited for every running part to finish or time out,
   and killing it then left the workers running. Ctrl-C now kills every
