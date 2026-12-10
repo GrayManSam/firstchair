@@ -230,6 +230,11 @@ def _git_project(base: Path, name: str) -> Path:
     root = base / name
     root.mkdir()
     subprocess.run(["git", "init", "-q", str(root)], check=True)
+    subprocess.run(
+        ["git", "-C", str(root), "-c", "user.name=Test", "-c", "user.email=test@example.com",
+         "commit", "-q", "--allow-empty", "-m", "init"],
+        check=True,
+    )
     (root / ".firstchair").mkdir()
     return root
 
