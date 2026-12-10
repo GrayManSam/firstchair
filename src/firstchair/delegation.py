@@ -1893,6 +1893,11 @@ def record_verdict(args: argparse.Namespace) -> int:
 def resolve_base(repo: Path, base: str | None, with_changes: bool) -> str:
     """The commit a job's worktree starts from: ``base`` when given, else HEAD."""
     if base is None:
+        if not git(repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", check=False).strip():
+            raise DelegateError(
+                "this repository has no commits yet, so a worker has nothing to start from; "
+                "commit once, then delegate"
+            )
         return "HEAD"
     if with_changes:
         raise DelegateError("--with-changes carries work made on HEAD; leave out --base")

@@ -50,6 +50,7 @@ from .delegation import (
     ledger_state,
     load_evidence,
     paths_overlap,
+    resolve_base,
     resolve_route,
     INTERRUPTED_TEXT,
     TERMINATED_TEXT,
@@ -521,6 +522,9 @@ def _part_log(repo: Path, name: str) -> Path:
 
 
 def _preflight(repo: Path, parts: tuple[Part, ...]) -> None:
+    # A part without its own base starts from HEAD: refuse before a board exists.
+    if any(part.base is None for part in parts):
+        resolve_base(repo, None, False)
     for part in parts:
         log_dir = _part_log(repo, part.name)
         if log_dir.exists():
