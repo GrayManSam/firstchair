@@ -526,7 +526,7 @@ def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
             if not isinstance(result, dict):
                 raise ValueError("invalid run record")
     except (OSError, ValueError) as error:
-        print(json.dumps({"error": str(error)}), file=sys.stderr)
+        print(json.dumps({"error": _error_text(args, error)}), file=sys.stderr)
         return 1
 
     if args.command in {"run", "resume"} and args.format == "text" and "run_id" in result:
@@ -536,6 +536,17 @@ def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
     if args.command == "recover":
         return 0
     return int(result.get("status") in {"failed", "interrupted"})
+
+
+def _error_text(args: argparse.Namespace, error: Exception) -> str:
+    """The message for a failed command. A missing run record names the run, not a path."""
+    run_id = getattr(args, "run_id", None)
+    if (
+        isinstance(error, FileNotFoundError) and isinstance(run_id, str)
+        and Path(str(error.filename or "")).name == f"{run_id}.json"
+    ):
+        return f"no saved run {run_id}; firstchair runs lists saved runs"
+    return str(error)
 
 
 _TEXT_STAGES = {
