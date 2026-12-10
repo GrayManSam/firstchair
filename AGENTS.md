@@ -13,10 +13,11 @@ non-interactive contracts and fail-closed handling for unsupported versions.
 
 ## Lead and workers
 
-The active Claude Code, Codex or Grok Build session leads. When the user
-requests delegation, identify the active lead explicitly and dispatch scoped
-tasks through `firstchair delegate run auto --lead claude|codex|grok` (choose
-one lead value) or a score through `firstchair conduct run --lead claude|codex|grok`.
+All five providers (**Claude Code, Antigravity/Gemini, OpenAI Codex, xAI Grok Build, and GitHub
+Copilot**) are equal first-class peers with identical permissions and capabilities — no provider is
+another provider's boss. Any active provider session may lead or act as a worker. When the user
+requests delegation, identify the active lead explicitly and dispatch scoped tasks through
+`firstchair delegate run` or `firstchair conduct run`.
 Seat `self` starts the lead's own provider. In a source checkout,
 `python3 scripts/delegate.py` is also available for one worker. The dispatcher
 can launch Codex, Claude Code, and Grok Build workers.
