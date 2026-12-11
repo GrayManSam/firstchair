@@ -32,6 +32,7 @@ import contextlib
 import json
 import math
 import os
+import re
 import signal
 import sys
 import time
@@ -344,6 +345,10 @@ def assess(
         candidate.flag = "needs consent"
     elif candidate.problem == "not_signed_in":
         candidate.flag = "not signed in"
+    elif candidate.problem == "auth_expired":
+        candidate.flag = "sign-in expired"
+    elif candidate.problem == "no_usage_panel":
+        candidate.flag = "no usage panel"
     elif candidate.resting_until and candidate.resting_until > now:
         candidate.flag = "resting"
     elif candidate.allowed is False:
@@ -374,6 +379,7 @@ class Decision:
 def decide(
     active: Candidate | None, others: list[Candidate], settings: dict[str, object], *,
     running: int | None, now: float, last_switch: dict[str, object] | None, hot: bool = False,
+    reverted: bool = False, stale_running: int | None = None,
 ) -> Decision:
     """What to do for one provider. Pure: every input is passed in.
 
@@ -401,6 +407,10 @@ def decide(
             return Decision("hold", fallback.profile, (
                 f"the last switch away from {active.profile} was undone, most likely by a session "
                 "still running on it; retrying after the dwell time"))
+        if reverted and (stale_running is None or stale_running > 0):
+            return Decision("hold", fallback.profile, (
+                f"the last switch away from {active.profile} was undone by open session(s) still on it; "
+                "quit them or switch manually once they close"))
         # Every switch reloads the browser's tabs (Lockstep), so an account is
         # held for the dwell time unless the active one can't work at all.
         out = active.flag in ("refused", "resting") or any(
@@ -506,7 +516,9 @@ class Engine:
         self.timeline: dict[str, list[list[object]]] = _saved_timeline(state.get("timeline"))
         self.providers: dict[str, dict[str, object]] = {}
         self.attempted: dict[str, float] = {}
+        self.failed_reads: set[str] = set()
         self.problems: dict[str, str] = {}
+        self._last_logged: dict[str, tuple[str, str, str | None, str]] = {}
         self.activity_reader: object = None
 
     # Outside calls, each in one place.
@@ -619,20 +631,23 @@ class Engine:
             saved = entry.get("quota") if isinstance(entry, dict) else None
             observed = saved.get("observed_at") if isinstance(saved, dict) else None
             interval = float(settings["poll_seconds"]) if (profile == active_name or not slow) else SLOW_READ_SECONDS  # type: ignore[arg-type]
+            backoff = SLOW_READ_SECONDS if key in self.failed_reads else interval
             fresh = isinstance(observed, (int, float)) and now - observed < interval - 5
-            # A reader that just failed waits its interval too, so a slow failure isn't retried every poll.
+            # A reader that just failed waits longer too, so a slow failure isn't retried every poll.
             tried = self.attempted.get(key)
             remembered = provider in ACTIVE_ONLY and profile != active_name
             signed_in = True if profile == active_name else self._signed_in(provider, profile)
-            if signed_in and not fresh and not remembered and (tried is None or now - tried >= interval - 5):
-                self.attempted[key] = now
+            if signed_in and not fresh and not remembered and (tried is None or now - tried >= backoff - 5):
                 # The active account is read through the default home, whose tokens are the live ones.
                 quota = self._read(provider, None if profile == active_name else profile)
+                self.attempted[key] = self.clock()
                 if quota is not None:
+                    self.failed_reads.discard(key)
                     readings[key] = quota
                     saved = quota.as_record()  # type: ignore[attr-defined]
                     self.problems.pop(key, None)
                 else:
+                    self.failed_reads.add(key)
                     problem = self._problem(provider, None if profile == active_name else profile)
                     if problem:
                         self.problems[key] = problem
@@ -661,32 +676,44 @@ class Engine:
 
         active = next((c for c in candidates if c.profile == active_name), None)
         others = [c for c in candidates if c.profile != active_name]
-        decision = decide(active, others, settings, running=running, now=now,
-                          last_switch=self.last_switch.get(provider), hot=provider in HOT_RELOAD)
+        stale_count = current.get("staleRunning")
+        decision = decide(
+            active, others, settings, running=running, now=now,
+            last_switch=self.last_switch.get(provider), hot=provider in HOT_RELOAD,
+            reverted=bool(current.get("reverted")),
+            stale_running=stale_count if isinstance(stale_count, int) else None,
+        )
         summary = self._summary(active, others, threshold, current)
-        self.log("tick", summary, provider)
+        signature = (summary, decision.kind, decision.target, re.sub(r"\b\d+s\b", "Ns", decision.reason))
         text = decision.reason
         moved = None
-        if decision.kind == "switch" and decision.target:
-            if live:
-                try:
-                    switched = self._use(provider, decision.target, f"{active_name}: {decision.reason}")
-                except (OSError, ValueError) as error:
-                    text = f"switch to {decision.target} failed: {error}"
-                    self.log("error", text, provider)
-                else:
-                    note = session_note(provider, switched.get("runningPids"))
-                    text = f"switched {active_name} → {decision.target} ({decision.reason}){note}"
-                    self.last_switch[provider] = {"at": now, "from": active_name, "to": decision.target}
-                    self._observe(provider, decision.target, now)
-                    moved = decision.target
-                    self.log("switch", text, provider, target=decision.target, previous=active_name)
+        if decision.kind == "switch" and decision.target and live:
+            self.log("tick", summary, provider)
+            try:
+                switched = self._use(provider, decision.target, f"{active_name}: {decision.reason}")
+            except (OSError, ValueError) as error:
+                text = f"switch to {decision.target} failed: {error}"
+                self.log("error", text, provider)
+                self._last_logged.pop(provider, None)
             else:
-                text = f"would switch {active_name} → {decision.target} ({decision.reason})"
-                self.log("would", text, provider, target=decision.target)
+                note = session_note(provider, switched.get("runningPids"))
+                text = f"switched {active_name} → {decision.target} ({decision.reason}){note}"
+                self.last_switch[provider] = {"at": now, "from": active_name, "to": decision.target}
+                self._observe(provider, decision.target, now)
+                moved = decision.target
+                self.log("switch", text, provider, target=decision.target, previous=active_name)
+                self._last_logged.pop(provider, None)
         else:
-            self.log("hold" if decision.kind == "hold" else "none",
-                     f"no switch: {decision.reason}", provider)
+            if decision.kind == "switch" and decision.target:
+                text = f"would switch {active_name} → {decision.target} ({decision.reason})"
+            if self._last_logged.get(provider) != signature:
+                self.log("tick", summary, provider)
+                if decision.kind == "switch" and decision.target:
+                    self.log("would", text, provider, target=decision.target)
+                else:
+                    self.log("hold" if decision.kind == "hold" else "none",
+                             f"no switch: {decision.reason}", provider)
+                self._last_logged[provider] = signature
         self.providers[provider] = {
             "active": moved or active_name,
             "email": current.get("email") if not moved else None,
@@ -802,6 +829,7 @@ def run(*, once: bool = False, emit: Callable[[str], None] | None = None,
                         fresh = load_settings(directory)
                         if fresh != settings:
                             settings = fresh
+                            engine._last_logged.clear()
                             engine.log("start", f"settings changed: {mode_text(settings)}")
                             break
                     if poked.exists():

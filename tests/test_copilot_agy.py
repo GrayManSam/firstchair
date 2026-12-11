@@ -349,6 +349,11 @@ class UsageScreenTests(unittest.TestCase):
             with self.subTest(screen=screen), self.assertRaises(ValueError):
                 quota.parse_agy_usage(screen, NOW)
 
+    def test_grok_upgrade_screen_reports_no_usage_panel_problem(self):
+        with self.assertRaises(quota.QuotaProblem) as ctx:
+            quota.parse_grok_usage("Unlock all features with SuperGrok. Upgrade to SuperGrok", NOW)
+        self.assertEqual(ctx.exception.code, "no_usage_panel")
+
 
 class WorkerCommandTests(unittest.TestCase):
     def _job(self, provider: str, mode: str, **extra) -> delegate.Job:

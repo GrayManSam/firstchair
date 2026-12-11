@@ -1118,9 +1118,11 @@ def _use_agy(
             previous["email"] = identity.email if identity else None
             matches = [(name, path) for name, path, known in _profile_identities(provider)
                        if identity is not None and known.matches(identity)]
+            if identity is not None and target_identity.matches(identity):
+                matches = [(target, target_path), *((name, path) for name, path in matches if name != target)]
             if matches:
                 previous["profile"] = matches[0][0]
-                already = identity is not None and target_identity.matches(identity)
+                already = matches[0][0] == target
                 for name in _save_back(provider, matches, data, modified):
                     saved_back = True
                     if name == target:

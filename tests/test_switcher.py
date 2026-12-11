@@ -45,6 +45,10 @@ class ScoreTests(unittest.TestCase):
         resting = switcher.Candidate("e", windows(0, 0), observed_at=NOW, resting_until=NOW + 60)
         self.assertEqual(switcher.assess(resting, 70, NOW).flag, "resting")
         self.assertEqual(switcher.assess(switcher.Candidate("f"), 70, NOW).flag, "no reading")
+        expired = switcher.Candidate("g", problem="auth_expired")
+        self.assertEqual(switcher.assess(expired, 70, NOW).flag, "sign-in expired")
+        no_panel = switcher.Candidate("h", problem="no_usage_panel")
+        self.assertEqual(switcher.assess(no_panel, 70, NOW).flag, "no usage panel")
 
     def test_an_old_reading_is_not_trusted(self):
         def old():
@@ -140,6 +144,19 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(self.decide(None, [candidate("b", 0, 0)]).kind, "none")
         unread = switcher.assess(switcher.Candidate("a"), 70, NOW)
         self.assertEqual(self.decide(unread, [candidate("b", 0, 0)]).kind, "none")
+
+    def test_reverted_active_with_stale_sessions_holds_instead_of_looping(self):
+        held = switcher.decide(
+            candidate("a", 90, 10), [candidate("b", 0, 0)], SETTINGS,
+            running=1, now=NOW, last_switch=None, reverted=True, stale_running=1,
+        )
+        self.assertEqual(held.kind, "hold")
+        self.assertIn("undone", held.reason)
+        moves = switcher.decide(
+            candidate("a", 90, 10), [candidate("b", 0, 0)], SETTINGS,
+            running=0, now=NOW, last_switch=None, reverted=True, stale_running=0,
+        )
+        self.assertEqual((moves.kind, moves.target), ("switch", "b"))
 
 
 class FakeEngine(switcher.Engine):
@@ -274,6 +291,24 @@ class EngineTests(unittest.TestCase):
         engine.now += 61
         engine.poll(settings)
         self.assertEqual(calls.count("b"), 1)
+        self.assertEqual(calls.count(None), 1)  # Failing active slow reader also backs off.
+        engine.now += 300
+        engine.poll(settings)
+        self.assertEqual(calls.count(None), 2)
+
+    def test_unchanged_polls_do_not_spam_events_log(self):
+        engine = FakeEngine(self.dir, {"codex": {"a": windows(10, 10), "b": windows(20, 20)}}, {"codex": "a"})
+        settings = switcher.parse_settings({"providers": ["codex"]})
+        engine.poll(settings)
+        first_count = len(switcher.read_events(self.dir))
+        engine.now += 60
+        engine.poll(settings)
+        self.assertEqual(len(switcher.read_events(self.dir)), first_count)
+        # Moving past the threshold produces a fresh log entry.
+        engine.accounts["codex"]["a"] = windows(90, 10)
+        engine.now += 60
+        engine.poll(settings)
+        self.assertGreater(len(switcher.read_events(self.dir)), first_count)
 
     def test_an_error_in_one_provider_does_not_stop_the_others(self):
         engine = FakeEngine(self.dir, {"codex": {"a": windows(0, 0)}}, {"codex": "a"})
