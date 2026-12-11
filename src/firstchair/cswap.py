@@ -274,6 +274,40 @@ def quota_from_row(row: dict, now: float) -> Quota | None:
     return Quota(tuple(windows), None, observed_at)
 
 
+def switch_profile(profile: str, env: dict[str, str] | None = None, *, timeout: float = LIST_TIMEOUT_S) -> dict[str, object]:
+    """Switch Claude's active cswap slot via ``cswap switch <slot> --json``.
+
+    Uses cswap's documented ``--json`` mode with ``switch <num>``.
+    """
+    if not enabled():
+        raise ValueError("cswap bridge is not enabled (set FIRSTCHAIR_CSWAP=1)")
+    env = dict(env if env is not None else os.environ)
+    cswap = require_cswap(env)
+    number = slot(profile)
+    try:
+        done = subprocess.run(
+            [cswap, "switch", number, "--json"], env=env, capture_output=True,
+            timeout=timeout, check=False, stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ValueError(f"cswap switch failed: {error}") from None
+    if len(done.stdout) > _MAX_OUTPUT_BYTES:
+        raise ValueError("cswap switch output exceeded limit")
+    stdout = done.stdout.decode("utf-8", errors="replace").strip()
+    stderr = done.stderr.decode("utf-8", errors="replace").strip()
+    if done.returncode != 0:
+        detail = stderr or stdout or f"cswap switch exited {done.returncode}"
+        raise ValueError(detail)
+    if stdout:
+        try:
+            payload = json.loads(stdout)
+            if isinstance(payload, dict):
+                return payload
+        except (ValueError, RecursionError):
+            pass
+    return {"provider": PROVIDER, "profile": profile}
+
+
 def read_quota(profile: str, env: dict[str, str] | None = None, *, timeout: float = LIST_TIMEOUT_S) -> Quota | None:
     """Current usage of one cswap slot, from ``cswap list --json``. None if unknown."""
     if not enabled():

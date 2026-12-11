@@ -16,7 +16,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from firstchair import cswap
 from firstchair.accounts import account_environment, list_profiles
@@ -221,6 +221,26 @@ class CswapBridgeTests(unittest.TestCase):
         # cswap, not Firstchair, chooses the config home.
         self.assertFalse(any(call["inherited_config_dir"] for call in calls))
         self.assertNotIn("example.invalid", stdout)
+
+    def test_switch_profile_handles_json_plain_error_and_oversized_output(self):
+        with patch.object(cswap, "require_cswap", return_value="/bin/cswap"):
+            with patch.object(cswap.subprocess, "run",
+                              return_value=Mock(returncode=0, stdout=b'{"activeAccountNumber": 3}\n', stderr=b"")):
+                self.assertEqual(cswap.switch_profile("cswap-3")["activeAccountNumber"], 3)
+            with patch.object(cswap.subprocess, "run",
+                              return_value=Mock(returncode=0, stdout=b"switched", stderr=b"")):
+                self.assertEqual(cswap.switch_profile("cswap-3"), {"provider": "claude", "profile": "cswap-3"})
+            with patch.object(cswap.subprocess, "run",
+                              return_value=Mock(returncode=1, stdout=b"", stderr=b"slot empty")):
+                with self.assertRaisesRegex(ValueError, "slot empty"):
+                    cswap.switch_profile("cswap-3")
+            with patch.object(cswap.subprocess, "run",
+                              return_value=Mock(returncode=0, stdout=b"x" * (cswap._MAX_OUTPUT_BYTES + 1), stderr=b"")):
+                with self.assertRaisesRegex(ValueError, "exceeded limit"):
+                    cswap.switch_profile("cswap-3")
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(ValueError, "not enabled"):
+                cswap.switch_profile("cswap-3")
 
 
 if __name__ == "__main__":

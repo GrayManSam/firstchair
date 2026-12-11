@@ -349,6 +349,29 @@ class UsageScreenTests(unittest.TestCase):
             with self.subTest(screen=screen), self.assertRaises(ValueError):
                 quota.parse_agy_usage(screen, NOW)
 
+    def test_grok_upgrade_screen_reports_no_usage_panel_problem(self):
+        with self.assertRaises(quota.QuotaProblem) as ctx:
+            quota.parse_grok_usage("Unlock all features with SuperGrok. Upgrade to SuperGrok", NOW)
+        self.assertEqual(ctx.exception.code, "no_usage_panel")
+        for parser in (quota.parse_claude_usage, quota.parse_copilot_usage, quota.parse_agy_usage):
+            with self.subTest(parser=parser.__name__), self.assertRaises(ValueError) as err:
+                parser("Upgrade to SuperGrok", NOW)
+            self.assertNotIsInstance(err.exception, quota.QuotaProblem)
+
+    def test_codex_rpc_auth_expired_records_problem(self):
+        from firstchair import live as mod_live
+
+        quota.PROBLEMS.clear()
+        with mock.patch.object(mod_live, "live_environment", return_value={}), \
+                mock.patch.object(mod_live, "find_executable", return_value="/bin/codex"), \
+                mock.patch.object(mod_live, "provider_version", return_value="0.100.0"), \
+                mock.patch("firstchair.quota.check_version", return_value="0.100.0"), \
+                mock.patch("firstchair.quota.read_codex_quota",
+                           side_effect=quota.QuotaProblem("auth_expired", "sign-in expired")):
+            self.assertIsNone(quota.read_quota("codex", "expired-test"))
+        self.assertEqual(quota.PROBLEMS.get(("codex", "expired-test")), "auth_expired")
+        quota.PROBLEMS.pop(("codex", "expired-test"), None)
+
 
 class WorkerCommandTests(unittest.TestCase):
     def _job(self, provider: str, mode: str, **extra) -> delegate.Job:

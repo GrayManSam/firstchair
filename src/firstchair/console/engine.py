@@ -21,12 +21,15 @@ Nothing here changes state. Actions live in ``control.py``.
 from __future__ import annotations
 
 import os
+import subprocess
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 from .. import cswap
+from ..provider import ProviderError
 from ..strict_json import load_json
 
 STATE_DIR = ".firstchair"
@@ -132,6 +135,9 @@ class Account:
     calls: int
     cooldown_seconds: int
     last_error: str | None
+    active: bool = False
+    switchable: bool = False
+    label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -163,6 +169,7 @@ class AccountsView:
     cswap: bool = False
     errors: tuple[str, ...] = ()
     taken_at: float = 0.0
+    engine_pid: int | None = None
 
 
 @dataclass
@@ -465,11 +472,17 @@ def _windows(quota_record: object, now: float) -> tuple[UsageWindow, ...]:
     return tuple(shown)
 
 
+PROVIDER_ORDER = ("codex", "claude", "grok", "copilot", "agy")
+_CSWAP_META = threading.local()
+
+
 def _cswap_readings(now: float) -> dict[str, dict | None]:
     """Every cswap slot and its quota record (None when cswap's reading is stale).
 
     One ``cswap list --json`` call. It sends no prompt and costs no usage.
     """
+    _CSWAP_META.active_key = None
+    _CSWAP_META.labels = {}
     if not cswap.enabled():
         return {}
     try:
@@ -477,17 +490,39 @@ def _cswap_readings(now: float) -> dict[str, dict | None]:
     except Exception:
         return {}
     readings = {}
-    for row in cswap._accounts(cswap._list_json(command, dict(os.environ), cswap.LIST_TIMEOUT_S)):
+    labels: dict[str, str] = {}
+    active_key: str | None = None
+    document = cswap._list_json(command, dict(os.environ), cswap.LIST_TIMEOUT_S)
+    active_num = document.get("activeAccountNumber") if isinstance(document, dict) else None
+    for row in cswap._accounts(document):
+        number = row["number"]
+        key = f"claude:{cswap.PROFILE_PREFIX}{number}"
         quota = cswap.quota_from_row(row, now)
-        readings[f"claude:{cswap.PROFILE_PREFIX}{row['number']}"] = (
-            None if quota is None else quota.as_record()
-        )
+        readings[key] = None if quota is None else quota.as_record()
+        if row.get("active") is True or (isinstance(active_num, int) and number == active_num):
+            active_key = key
+        alias = row.get("alias")
+        if isinstance(alias, str) and alias:
+            labels[key] = alias
+    _CSWAP_META.active_key = active_key
+    _CSWAP_META.labels = labels
     return readings
+
+
+def _account_sort_key(provider: str, profile: str | None) -> tuple[object, ...]:
+    group = PROVIDER_ORDER.index(provider) if provider in PROVIDER_ORDER else len(PROVIDER_ORDER)
+    if profile is None:
+        return (group, provider, 2, 0, "")
+    if provider == "claude" and profile.startswith(cswap.PROFILE_PREFIX):
+        suffix = profile.removeprefix(cswap.PROFILE_PREFIX)
+        if suffix.isdigit():
+            return (group, provider, 0, int(suffix), profile)
+    return (group, provider, 1, 0, profile)
 
 
 def accounts() -> AccountsView:
     """The accounts lane: every sign-in Firstchair knows and where it stands."""
-    from .. import rotation
+    from .. import accounts as fc_accounts, rotation, switcher
     from ..accounts import list_profiles
 
     now = time.time()
@@ -503,22 +538,75 @@ def accounts() -> AccountsView:
     except (OSError, ValueError) as error:
         profiles = []
         errors.append(f"profiles: {error}")
-    keys = {*ledger, *(rotation.account_key(p["provider"], p["profile"]) for p in profiles)}
+    profile_keys = {rotation.account_key(p["provider"], p["profile"]) for p in profiles}
+    providers_with_profiles = {p["provider"] for p in profiles}
+    active_by_provider: dict[str, str | None] = {}
+    for provider in fc_accounts.SWITCHABLE:
+        if provider not in providers_with_profiles:
+            continue
+        try:
+            active_by_provider[provider] = fc_accounts.active_profile_name(provider)
+        except (OSError, ValueError, ProviderError, subprocess.SubprocessError):
+            pass
+
+    _CSWAP_META.active_key = None
+    _CSWAP_META.labels = {}
+    cswap_readings = _cswap_readings(now)
+    cswap_active: str | None = getattr(_CSWAP_META, "active_key", None)
+    cswap_labels: dict[str, str] = dict(getattr(_CSWAP_META, "labels", {}) or {})
+
+    keys = {*ledger, *profile_keys, *cswap_readings}
     # cswap measured these already. Show them without writing the ledger.
     view = {key: dict(entry) for key, entry in ledger.items()}
-    for key, record in _cswap_readings(now).items():
-        keys.add(key)
+    for key, record in cswap_readings.items():
         if record is not None:
             view.setdefault(key, {})["quota"] = record
+
+    known_keys = profile_keys | set(cswap_readings)
     rows = []
-    for key in sorted(keys):
+    ordered_keys = sorted(
+        keys,
+        key=lambda k: _account_sort_key(k.partition(":")[0], k.partition(":")[2] or None),
+    )
+    for key in ordered_keys:
+        provider, _, profile_text = key.partition(":")
+        profile = profile_text or None
         stand = rotation.standing(key, view, policy, now)
-        provider, _, profile = key.partition(":")
+        # Hide redundant bare default key once named profiles/cswap cover it and it has no cooldown/error.
+        if (
+            profile is None
+            and int(stand["cooldown_seconds"]) == 0  # type: ignore[call-overload]
+            and stand["last_error"] is None
+            and (
+                (provider in providers_with_profiles and active_by_provider.get(provider) is not None)
+                or (provider == "claude" and cswap_active is not None)
+            )
+        ):
+            continue
         quota_record = view.get(key, {}).get("quota")
+        if (
+            key not in known_keys
+            and profile is not None
+            and quota_record is None
+            and int(stand["tokens"]) == 0  # type: ignore[call-overload]
+            and int(stand["calls"]) == 0  # type: ignore[call-overload]
+            and int(stand["cooldown_seconds"]) == 0  # type: ignore[call-overload]
+        ):
+            continue
+        is_cswap = key in cswap_readings or cswap.is_cswap_profile(provider, profile)
+        is_active = (
+            (cswap_active == key)
+            if provider == "claude"
+            else (
+                (profile is not None and active_by_provider.get(provider) == profile)
+                or (profile is None and provider in active_by_provider and active_by_provider[provider] is None)
+            )
+        )
+        switchable = (key in profile_keys and provider in fc_accounts.SWITCHABLE) or is_cswap
         rows.append(Account(
             key=key,
             provider=provider,
-            profile=profile or None,
+            profile=profile,
             status=str(stand["status"]),
             used_percent=stand["used_percent"],  # type: ignore[arg-type]
             usage_source=str(stand["usage_source"]),
@@ -528,8 +616,15 @@ def accounts() -> AccountsView:
             calls=int(stand["calls"]),  # type: ignore[call-overload]
             cooldown_seconds=int(stand["cooldown_seconds"]),  # type: ignore[call-overload]
             last_error=stand["last_error"],  # type: ignore[arg-type]
+            active=is_active,
+            switchable=switchable,
+            label=cswap_labels.get(key),
         ))
-    return AccountsView(tuple(rows), policy.switch_percent, cswap.enabled(), tuple(errors), now)
+    try:
+        pid = switcher.engine_pid()
+    except (OSError, ValueError):
+        pid = None
+    return AccountsView(tuple(rows), policy.switch_percent, cswap.enabled(), tuple(errors), now, pid)
 
 
 # -- seats ------------------------------------------------------------------------

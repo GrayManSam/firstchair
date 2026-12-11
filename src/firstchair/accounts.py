@@ -888,6 +888,21 @@ def current_signin(provider: str) -> dict[str, object]:
     }
 
 
+def active_profile_name(provider: str) -> str | None:
+    """Read-only lookup of the profile matching ``provider``'s default sign-in.
+
+    Never acquires ``_use_lock``, modifies auth files, or scans running processes.
+    """
+    provider = _switchable(provider)
+    home = default_home(provider)
+    current = _default_auth(provider, home)
+    identity = identify(provider, current[0]) if current else None
+    if identity is None:
+        return None
+    known = _profile_identities(provider)
+    return next((name for name, _, other in known if other.matches(identity)), None)
+
+
 def _absorb(provider: str, folder: Path, data: bytes, modified: int) -> None:
     """Save a sign-in that turned up mid-switch into its profile, or keep it as a backup."""
     identity = identify(provider, data)
@@ -1118,9 +1133,11 @@ def _use_agy(
             previous["email"] = identity.email if identity else None
             matches = [(name, path) for name, path, known in _profile_identities(provider)
                        if identity is not None and known.matches(identity)]
+            if identity is not None and target_identity.matches(identity):
+                matches = [(target, target_path), *((name, path) for name, path in matches if name != target)]
             if matches:
                 previous["profile"] = matches[0][0]
-                already = identity is not None and target_identity.matches(identity)
+                already = matches[0][0] == target
                 for name in _save_back(provider, matches, data, modified):
                     saved_back = True
                     if name == target:

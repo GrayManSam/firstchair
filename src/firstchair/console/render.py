@@ -295,7 +295,9 @@ def run_line(run: Run, palette: Palette) -> Text:
 # -- accounts ---------------------------------------------------------------------------
 
 
-def _account_badges(acc: Account, palette: Palette, text: Text) -> None:
+def _account_badges(acc: Account, palette: Palette, text: Text, *, grouped: bool = False) -> None:
+    if acc.active:
+        text.append("  active" if grouped else "  ● active", style=f"bold {palette.accent}")
     text.append("  ")
     text.append(status_mark(acc.status, palette))
     if acc.cooldown_seconds:
@@ -304,22 +306,74 @@ def _account_badges(acc: Account, palette: Palette, text: Text) -> None:
         text.append(f" ({acc.last_error})", style=palette.muted)
 
 
-def _account_key(acc: Account, palette: Palette, *, bold: bool = False, width: int = 0) -> Text:
-    """``provider:profile`` with the provider in its avatar's color."""
+def _account_key(
+    acc: Account,
+    palette: Palette,
+    *,
+    bold: bool = False,
+    width: int = 0,
+    grouped: bool = False,
+) -> Text:
+    """``provider:profile`` (or indented ``profile`` when grouped under a provider header)."""
     provider, sep, profile = acc.key.partition(":")
     weight = "bold " if bold else ""
-    text = Text(provider, style=weight + provider_style(provider, palette))
-    if sep:
-        text.append(sep + profile, style=weight + palette.foreground)
+    if grouped:
+        text = Text("● " if acc.active else "  ", style=palette.accent)
+        display_profile = profile if sep else provider
+        name_style = weight + (palette.accent if acc.active else palette.foreground)
+        text.append(display_profile, style=name_style)
+        if acc.label and acc.label != display_profile:
+            text.append(f" ({acc.label})", style=palette.muted)
+    else:
+        text = Text(provider, style=weight + provider_style(provider, palette))
+        if sep:
+            text.append(sep + profile, style=weight + palette.foreground)
     if width > text.cell_len:
         text.append(" " * (width - text.cell_len))
     return text
 
 
-def account_card(acc: Account, width: int, view: AccountsView, palette: Palette) -> Text:
+def account_group_header(
+    provider: str,
+    accounts: list[Account],
+    palette: Palette,
+    *,
+    can_switch: bool = False,
+) -> Text:
+    """Category banner separating accounts of one provider from every other."""
+    count = len(accounts)
+    unit = "account" if count == 1 else "accounts"
+    ready = sum(1 for a in accounts if a.status == "ready")
+    active = next((a for a in accounts if a.active), None)
+    text = Text(no_wrap=True, overflow="ellipsis")
+    text.append(f"━━ {provider.upper()} ", style=f"bold {provider_style(provider, palette)}")
+    text.append(f"({count} {unit} · {ready} ready", style=palette.muted)
+    if active is not None:
+        text.append(" · active: ", style=palette.muted)
+        text.append(active.profile or active.key, style=f"bold {palette.accent}")
+    switchable = any(a.switchable for a in accounts)
+    if can_switch and switchable and count > 1:
+        text.append(" · click/Enter/s to switch", style=palette.ok)
+    elif not switchable:
+        text.append(" · fixed in console", style=palette.muted)
+    text.append(") ", style=palette.muted)
+    text.append("━" * 16, style=palette.track)
+    return text
+
+
+def account_card(
+    acc: Account,
+    width: int,
+    view: AccountsView,
+    palette: Palette,
+    *,
+    grouped: bool = False,
+) -> Text:
     text = Text()
-    text.append(_account_key(acc, palette, bold=True))
-    _account_badges(acc, palette, text)
+    text.append(_account_key(acc, palette, bold=True, grouped=grouped))
+    _account_badges(acc, palette, text, grouped=grouped)
+    if grouped and acc.profile and not acc.switchable:
+        text.append("  fixed", style=palette.muted)
     if acc.reading_age_seconds is not None:
         text.append(f"  read {format_duration(acc.reading_age_seconds)} ago", style=palette.muted)
     bar_width = max(12, min(30, width - 40))
@@ -343,7 +397,7 @@ def account_card(acc: Account, width: int, view: AccountsView, palette: Palette)
 
 def account_mini(acc: Account, view: AccountsView, palette: Palette, key_width: int) -> Text:
     text = Text(no_wrap=True, overflow="ellipsis")
-    text.append("  ")
+    text.append("● " if acc.active else "  ", style=palette.accent)
     text.append(_account_key(acc, palette, width=key_width))
     for i, window in enumerate(acc.windows):
         text.append(" · " if i else "  ", style=palette.track)
@@ -527,6 +581,7 @@ def switch_mode_line(settings: dict, pid: int | None, palette: Palette) -> Text:
         text.append(f"engine running (PID {pid})", style=palette.ok)
     else:
         text.append("engine stopped · g starts it", style=palette.crit)
+        text.append(" · s manual switch", style=palette.muted)
     return text
 
 

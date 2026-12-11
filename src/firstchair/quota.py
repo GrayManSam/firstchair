@@ -139,6 +139,14 @@ def parse_codex_rate_limits(result: object, now: float) -> Quota:
     return Quota(tuple(windows), allowed, now)
 
 
+class QuotaProblem(ValueError):
+    """A quota read failure with a short reason code for PROBLEMS."""
+
+    def __init__(self, code: str, message: str = "") -> None:
+        self.code = code
+        super().__init__(message or code)
+
+
 def _rpc(argv: list[str], env: dict[str, str], requests: list[dict[str, object]], answer_id: int, timeout: float) -> object:
     """Send newline-delimited JSON-RPC and return the result for ``answer_id``."""
     process = subprocess.Popen(
@@ -170,6 +178,21 @@ def _rpc(argv: list[str], env: dict[str, str], requests: list[dict[str, object]]
                         continue
                     if isinstance(message, dict) and message.get("id") == answer_id:
                         if "result" not in message:
+                            err = message.get("error")
+                            detail = str(err.get("message") or "") if isinstance(err, dict) else ""
+                            lower = detail.lower()
+                            if any(
+                                token in lower
+                                for token in (
+                                    "401 unauthorized",
+                                    "token has expired",
+                                    "invalid_token",
+                                    "please sign in",
+                                    "not logged in",
+                                    "authentication expired",
+                                )
+                            ):
+                                raise QuotaProblem("auth_expired", "sign-in expired; run firstchair auth login")
                             raise ValueError("invalid quota")
                         return message["result"]
         raise ValueError("invalid quota")
@@ -330,6 +353,7 @@ _GROK_ARGS = ("--no-auto-update", "--no-alt-screen", "--minimal", "--disable-web
 # temporary folder that would ask (and be remembered) on every read.
 GROK_PROBE_FOLDER = "grok-usage-probe"
 _GROK_TRUST = "Do you trust the contents of this directory"
+_GROK_UPGRADE = ("unlock all features with supergrok", "upgrade to supergrok")
 
 
 def _grok_reset(text: str, now: float) -> int | None:
@@ -374,6 +398,9 @@ def parse_grok_usage(screen: str, now: float) -> Quota:
         if window not in windows:
             windows.append(window)
     if not windows:
+        lower = screen.lower()
+        if any(phrase in lower for phrase in _GROK_UPGRADE):
+            raise QuotaProblem("no_usage_panel", "Grok /usage shows an upgrade prompt instead of usage limits")
         raise ValueError("invalid quota")
     return Quota(tuple(windows), None, now)
 
@@ -410,7 +437,11 @@ def read_grok_quota(executable: str, env: dict[str, str], *, timeout: float = 45
             (executable, *_GROK_ARGS), env, "/usage",
             # The status bar ("· /help", "1.3K / 256K") is drawn once the session is up.
             ready=lambda text: "❯" in text and ("/help" in text or bool(_GROK_METER.search(text))),
-            answered=lambda text: "Resets:" in text or "Next reset:" in text,
+            answered=lambda text: (
+                "Resets:" in text
+                or "Next reset:" in text
+                or any(phrase in text.lower() for phrase in _GROK_UPGRADE)
+            ),
             timeout=timeout,
             cwd=probe_folder(GROK_PROBE_FOLDER),
             respond=((_GROK_TRUST, (b"y",)),),
@@ -755,6 +786,9 @@ def read_quota(provider: str, profile: str | None, *, timeout: float = 15.0) -> 
     except ConsentRequired:
         PROBLEMS[(provider, profile)] = "consent_required"
         return None
+    except QuotaProblem as problem:
+        PROBLEMS[(provider, profile)] = problem.code
+        return None
     if reading is not None:
         PROBLEMS.pop((provider, profile), None)
     return reading
@@ -789,5 +823,7 @@ def _read_quota(provider: str, profile: str | None, *, timeout: float = 15.0) ->
             reader = read_copilot_tui_quota if provider == "copilot" else read_agy_tui_quota
             return reader(executable, env, timeout=max(timeout, 45.0))
         return read_codex_quota(executable, env, timeout=timeout)
+    except QuotaProblem:
+        raise
     except (OSError, ValueError, ProviderError, subprocess.SubprocessError):
         return None

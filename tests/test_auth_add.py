@@ -142,6 +142,16 @@ class AuthAddTests(unittest.TestCase):
         accounts.use_signin("agy", "second", None)
         self.assertEqual((self.root / "agy/first/agy-signin.json").read_bytes(), refreshed)
 
+    def test_agy_use_prefers_target_when_multiple_profiles_share_identity(self) -> None:
+        secret = agy_secret("shared@example.com", "one", "2026-12-09T10:00:00Z")
+        for name in ("alpha", "beta"):
+            home = accounts.profile_home("agy", name, create=True)
+            (home / "agy-signin.json").write_bytes(secret)
+        self.keyring.value = agy_secret("shared@example.com", "one-new", "2026-12-09T11:00:00Z")
+        result = accounts.use_signin("agy", "beta", None)
+        self.assertTrue(result["already"])
+        self.assertEqual(result["previous"]["profile"], "beta")
+
     def test_not_signed_in_gives_the_login_hint(self) -> None:
         result = accounts.add_signin("codex")
         self.assertFalse(result["added"])
