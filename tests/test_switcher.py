@@ -157,6 +157,11 @@ class DecideTests(unittest.TestCase):
             running=0, now=NOW, last_switch=None, reverted=True, stale_running=0,
         )
         self.assertEqual((moves.kind, moves.target), ("switch", "b"))
+        unknown = switcher.decide(
+            candidate("a", 90, 10), [candidate("b", 0, 0)], SETTINGS,
+            running=None, now=NOW, last_switch=None, reverted=True, stale_running=None,
+        )
+        self.assertEqual((unknown.kind, unknown.target), ("switch", "b"))
 
 
 class FakeEngine(switcher.Engine):
@@ -281,6 +286,25 @@ class EngineTests(unittest.TestCase):
         engine.now += 300
         engine.poll(settings)
         self.assertIn(("grok", "b"), engine.reads[3:])
+
+    def test_transient_codex_failure_retries_while_auth_expired_backs_off(self):
+        engine = FakeEngine(self.dir, {"codex": {"a": windows(0, 0), "b": windows(0, 0)}}, {"codex": "a"})
+        calls = []
+        problems = {}
+        engine._read = lambda provider, profile: calls.append(profile)
+        engine._problem = lambda provider, profile: problems.get(profile)
+        settings = switcher.parse_settings({"providers": ["codex"]})
+        engine.poll(settings)
+        engine.now += 61
+        engine.poll(settings)
+        self.assertEqual(calls.count(None), 2)
+        problems[None] = "auth_expired"
+        engine.now += 61
+        engine.poll(settings)
+        self.assertEqual(calls.count(None), 3)
+        engine.now += 61
+        engine.poll(settings)
+        self.assertEqual(calls.count(None), 3)  # Persistent auth_expired backs off to 300s.
 
     def test_a_failing_reader_is_not_retried_every_poll(self):
         engine = FakeEngine(self.dir, {"grok": {"a": windows(0, 0), "b": windows(0, 0)}}, {"grok": "a"})

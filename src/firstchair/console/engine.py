@@ -21,6 +21,7 @@ Nothing here changes state. Actions live in ``control.py``.
 from __future__ import annotations
 
 import os
+import subprocess
 import threading
 import time
 from dataclasses import dataclass, field
@@ -28,6 +29,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .. import cswap
+from ..provider import ProviderError
 from ..strict_json import load_json
 
 STATE_DIR = ".firstchair"
@@ -500,11 +502,8 @@ def _cswap_readings(now: float) -> dict[str, dict | None]:
         if row.get("active") is True or (isinstance(active_num, int) and number == active_num):
             active_key = key
         alias = row.get("alias")
-        email = row.get("email")
         if isinstance(alias, str) and alias:
-            labels[key] = f"{alias} ({email})" if isinstance(email, str) and email else alias
-        elif isinstance(email, str) and email:
-            labels[key] = email
+            labels[key] = alias
     _CSWAP_META.active_key = active_key
     _CSWAP_META.labels = labels
     return readings
@@ -546,11 +545,9 @@ def accounts() -> AccountsView:
         if provider not in providers_with_profiles:
             continue
         try:
-            current = fc_accounts.current_signin(provider)
-            active_profile = current.get("profile")
-            active_by_provider[provider] = active_profile if isinstance(active_profile, str) else None
-        except (OSError, ValueError):
-            active_by_provider[provider] = None
+            active_by_provider[provider] = fc_accounts.active_profile_name(provider)
+        except (OSError, ValueError, ProviderError, subprocess.SubprocessError):
+            pass
 
     _CSWAP_META.active_key = None
     _CSWAP_META.labels = {}
@@ -574,13 +571,18 @@ def accounts() -> AccountsView:
     for key in ordered_keys:
         provider, _, profile_text = key.partition(":")
         profile = profile_text or None
-        # Hide redundant bare default key once named profiles (or an active cswap slot) cover the active sign-in.
-        if profile is None and (
-            (provider in providers_with_profiles and active_by_provider.get(provider) is not None)
-            or (provider == "claude" and cswap_active is not None)
+        stand = rotation.standing(key, view, policy, now)
+        # Hide redundant bare default key once named profiles/cswap cover it and it has no cooldown/error.
+        if (
+            profile is None
+            and int(stand["cooldown_seconds"]) == 0  # type: ignore[call-overload]
+            and stand["last_error"] is None
+            and (
+                (provider in providers_with_profiles and active_by_provider.get(provider) is not None)
+                or (provider == "claude" and cswap_active is not None)
+            )
         ):
             continue
-        stand = rotation.standing(key, view, policy, now)
         quota_record = view.get(key, {}).get("quota")
         if (
             key not in known_keys
@@ -597,7 +599,7 @@ def accounts() -> AccountsView:
             if provider == "claude"
             else (
                 (profile is not None and active_by_provider.get(provider) == profile)
-                or (profile is None and provider in providers_with_profiles and active_by_provider.get(provider) is None)
+                or (profile is None and provider in active_by_provider and active_by_provider[provider] is None)
             )
         )
         switchable = (key in profile_keys and provider in fc_accounts.SWITCHABLE) or is_cswap

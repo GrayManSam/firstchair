@@ -407,7 +407,7 @@ def decide(
             return Decision("hold", fallback.profile, (
                 f"the last switch away from {active.profile} was undone, most likely by a session "
                 "still running on it; retrying after the dwell time"))
-        if reverted and (stale_running is None or stale_running > 0):
+        if reverted and stale_running is not None and stale_running > 0:
             return Decision("hold", fallback.profile, (
                 f"the last switch away from {active.profile} was undone by open session(s) still on it; "
                 "quit them or switch manually once they close"))
@@ -631,7 +631,9 @@ class Engine:
             saved = entry.get("quota") if isinstance(entry, dict) else None
             observed = saved.get("observed_at") if isinstance(saved, dict) else None
             interval = float(settings["poll_seconds"]) if (profile == active_name or not slow) else SLOW_READ_SECONDS  # type: ignore[arg-type]
-            backoff = SLOW_READ_SECONDS if key in self.failed_reads else interval
+            persistent_problem = self.problems.get(key) in ("auth_expired", "no_usage_panel", "consent_required")
+            slow_failure = key in self.failed_reads and (persistent_problem or profile != active_name or slow)
+            backoff = max(SLOW_READ_SECONDS, interval) if slow_failure else interval
             fresh = isinstance(observed, (int, float)) and now - observed < interval - 5
             # A reader that just failed waits longer too, so a slow failure isn't retried every poll.
             tried = self.attempted.get(key)

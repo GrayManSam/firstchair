@@ -183,7 +183,14 @@ def _rpc(argv: list[str], env: dict[str, str], requests: list[dict[str, object]]
                             lower = detail.lower()
                             if any(
                                 token in lower
-                                for token in ("401 unauthorized", "token has expired", "invalid_token", "sign in", "login")
+                                for token in (
+                                    "401 unauthorized",
+                                    "token has expired",
+                                    "invalid_token",
+                                    "please sign in",
+                                    "not logged in",
+                                    "authentication expired",
+                                )
                             ):
                                 raise QuotaProblem("auth_expired", "sign-in expired; run firstchair auth login")
                             raise ValueError("invalid quota")
@@ -515,9 +522,6 @@ def parse_claude_usage(screen: str, now: float) -> Quota:
         reset = _claude_reset(match.group("reset"), match.group("zone"), now) if match.group("reset") else None
         windows[minutes] = Window(pct, minutes, reset)  # A redraw replaces an earlier frame.
     if not windows:
-        lower = screen.lower()
-        if any(phrase in lower for phrase in _GROK_UPGRADE):
-            raise QuotaProblem("no_usage_panel", "Grok /usage shows an upgrade prompt instead of usage limits")
         raise ValueError("invalid quota")
     return Quota(tuple(windows[m] for m in sorted(windows)), None, now)
 
@@ -595,9 +599,6 @@ def parse_copilot_usage(screen: str, now: float) -> Quota:
             reset = int(now + int(match.group("count")) * _UNIT_SECONDS[match.group("unit").lower()])
         windows[label] = Window(min(100, round(pct)), _COPILOT_MINUTES[label], reset)  # A redraw wins.
     if not windows:
-        lower = screen.lower()
-        if any(phrase in lower for phrase in _GROK_UPGRADE):
-            raise QuotaProblem("no_usage_panel", "Grok /usage shows an upgrade prompt instead of usage limits")
         raise ValueError("invalid quota")
     return Quota(tuple(windows[label] for label in ("session", "weekly", "plan") if label in windows), None, now)
 
@@ -683,9 +684,6 @@ def parse_agy_usage(screen: str, now: float) -> Quota:
         for minutes in sorted(pool_windows):
             windows.append(pool_windows[minutes])
     if not windows:
-        lower = screen.lower()
-        if any(phrase in lower for phrase in _GROK_UPGRADE):
-            raise QuotaProblem("no_usage_panel", "Grok /usage shows an upgrade prompt instead of usage limits")
         raise ValueError("invalid quota")
     return Quota(tuple(windows), None, now)
 

@@ -512,7 +512,7 @@ class AccountsScreen(LiveList):
     def title_text(self) -> str:
         pid = self.app.snap.accounts.engine_pid
         if pid:
-            return f"accounts · grouped by provider · engine running (PID {pid}) · x clear · r refresh"
+            return f"accounts · grouped by provider · engine running (PID {pid}) · non-claude auto · x clear · r refresh"
         return self.TITLE_TEXT
 
     def rows(self, width: int, palette: Palette) -> list[tuple[str, Text, str]]:
@@ -523,10 +523,10 @@ class AccountsScreen(LiveList):
         order = [p for p in engine.PROVIDER_ORDER if p in groups] + [
             p for p in groups if p not in engine.PROVIDER_ORDER
         ]
-        can_switch = view.engine_pid is None
         out: list[tuple[str, Text, str]] = []
         for provider in order:
             members = groups[provider]
+            can_switch = view.engine_pid is None or provider == "claude"
             active = next((a.profile for a in members if a.active), "")
             out.append((
                 f"__group__:{provider}",
@@ -1063,7 +1063,7 @@ class FirstchairConsole(App):
         def apply(result: object) -> None:
             data = result if isinstance(result, dict) else {}
             note = str(data.get("sessionNote") or data.get("detail") or "").strip()
-            body = f"Switched {provider} to {profile}"
+            body = f"{provider} is already on {profile}" if data.get("already") else f"Switched {provider} to {profile}"
             if note:
                 body = f"{body} — {note}"
             self.notify(body, title="Account switched", timeout=6)

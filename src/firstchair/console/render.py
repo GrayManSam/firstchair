@@ -295,9 +295,9 @@ def run_line(run: Run, palette: Palette) -> Text:
 # -- accounts ---------------------------------------------------------------------------
 
 
-def _account_badges(acc: Account, palette: Palette, text: Text) -> None:
+def _account_badges(acc: Account, palette: Palette, text: Text, *, grouped: bool = False) -> None:
     if acc.active:
-        text.append("  ● active", style=f"bold {palette.accent}")
+        text.append("  active" if grouped else "  ● active", style=f"bold {palette.accent}")
     text.append("  ")
     text.append(status_mark(acc.status, palette))
     if acc.cooldown_seconds:
@@ -371,7 +371,7 @@ def account_card(
 ) -> Text:
     text = Text()
     text.append(_account_key(acc, palette, bold=True, grouped=grouped))
-    _account_badges(acc, palette, text)
+    _account_badges(acc, palette, text, grouped=grouped)
     if grouped and acc.profile and not acc.switchable:
         text.append("  fixed", style=palette.muted)
     if acc.reading_age_seconds is not None:

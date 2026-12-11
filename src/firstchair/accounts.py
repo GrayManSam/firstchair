@@ -888,6 +888,21 @@ def current_signin(provider: str) -> dict[str, object]:
     }
 
 
+def active_profile_name(provider: str) -> str | None:
+    """Read-only lookup of the profile matching ``provider``'s default sign-in.
+
+    Never acquires ``_use_lock``, modifies auth files, or scans running processes.
+    """
+    provider = _switchable(provider)
+    home = default_home(provider)
+    current = _default_auth(provider, home)
+    identity = identify(provider, current[0]) if current else None
+    if identity is None:
+        return None
+    known = _profile_identities(provider)
+    return next((name for name, _, other in known if other.matches(identity)), None)
+
+
 def _absorb(provider: str, folder: Path, data: bytes, modified: int) -> None:
     """Save a sign-in that turned up mid-switch into its profile, or keep it as a backup."""
     identity = identify(provider, data)
