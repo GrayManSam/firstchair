@@ -183,6 +183,54 @@ class AccountsTest(unittest.TestCase):
             self.assertEqual((account.key, account.status, account.used_percent), ("claude:cswap-2", "exhausted", 100))
             self.assertFalse((state / "firstchair" / "account-ledger.json").exists())
 
+    def test_accounts_sort_cswap_numerically_track_active_and_drop_noise(self):
+        from firstchair import accounts as mod_accounts
+        from firstchair import cswap as mod_cswap
+        from firstchair import switcher as mod_switcher
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state"
+            (state / "firstchair").mkdir(parents=True, mode=0o700)
+            now = time.time()
+            ledger = {
+                "codex": {"quota": {"windows": [[5, 300, int(now + 600)]], "allowed": None, "observed_at": now}},
+                "codex:alpha": {"quota": {"windows": [[10, 300, int(now + 600)]], "allowed": None, "observed_at": now}},
+                "codex:beta": {"quota": {"windows": [[20, 300, int(now + 600)]], "allowed": None, "observed_at": now}},
+                "grok:ghost": {},
+            }
+            (state / "firstchair" / "account-ledger.json").write_text(json.dumps(ledger), encoding="utf-8")
+            fake_cswap = {
+                "claude:cswap-10": {"windows": [[0, 300, int(now + 600)]], "allowed": None, "observed_at": now},
+                "claude:cswap-2": {"windows": [[50, 300, int(now + 600)]], "allowed": None, "observed_at": now},
+            }
+
+            def fake_readings(_now):
+                engine._CSWAP_META.active_key = "claude:cswap-2"
+                engine._CSWAP_META.labels = {"claude:cswap-2": "two@example.com"}
+                return fake_cswap
+
+            with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(state)}), \
+                    mock.patch.object(mod_switcher, "engine_pid", return_value=None), \
+                    mock.patch.object(mod_accounts, "list_profiles", return_value=[
+                        {"provider": "codex", "profile": "alpha"},
+                        {"provider": "codex", "profile": "beta"},
+                    ]), \
+                    mock.patch.object(mod_accounts, "current_signin",
+                                      side_effect=lambda p: {"profile": "beta"} if p == "codex" else None), \
+                    mock.patch.object(mod_cswap, "is_cswap_profile",
+                                      side_effect=lambda p, pr: p == "claude" and str(pr).startswith("cswap-")), \
+                    mock.patch.object(engine, "_cswap_readings", side_effect=fake_readings):
+                view = engine.accounts()
+            self.assertEqual([a.key for a in view.accounts],
+                             ["codex:alpha", "codex:beta", "claude:cswap-2", "claude:cswap-10"])
+            by_key = {a.key: a for a in view.accounts}
+            self.assertTrue(by_key["codex:beta"].active)
+            self.assertFalse(by_key["codex:alpha"].active)
+            self.assertTrue(by_key["claude:cswap-2"].active)
+            self.assertEqual(by_key["claude:cswap-2"].label, "two@example.com")
+            self.assertTrue(by_key["codex:alpha"].switchable)
+            self.assertTrue(by_key["claude:cswap-10"].switchable)
+
 
 class FormatTest(unittest.TestCase):
     def test_durations_and_tokens(self):
@@ -335,6 +383,26 @@ class ControlTest(unittest.TestCase):
         self.assertEqual(control.load_settings()["theme"], "firstchair-light")
         path = self.state / "firstchair" / "console" / "settings.json"
         self.assertEqual(path.stat().st_mode & 0o077, 0)
+
+    def test_switch_account_guards_engine_and_routes_providers(self):
+        from firstchair import accounts as mod_accounts
+        from firstchair import cswap as mod_cswap
+        from firstchair import switcher as mod_switcher
+
+        with mock.patch.object(mod_switcher, "engine_pid", return_value=4242):
+            with self.assertRaisesRegex(control.ControlError, "auto-switch engine is running"):
+                control.switch_account("codex", "beta")
+
+        with mock.patch.object(mod_switcher, "engine_pid", return_value=None), \
+                mock.patch.object(mod_accounts, "use_signin", return_value={"profile": "beta"}) as use_fn, \
+                mock.patch.object(mod_cswap, "is_cswap_profile", return_value=True), \
+                mock.patch.object(mod_cswap, "switch_profile", return_value={"profile": "cswap-10"}) as cswap_fn:
+            self.assertEqual(control.switch_account("codex", "beta")["profile"], "beta")
+            use_fn.assert_called_once_with(
+                "codex", "beta", None, strict=False, source="user", reason="manual switch from console",
+            )
+            self.assertEqual(control.switch_account("claude", "cswap-10")["profile"], "cswap-10")
+            cswap_fn.assert_called_once_with("cswap-10")
 
     def test_plan_checks_the_score_like_conduct_run(self):
         score = _score_file(self.base / "score.json",
@@ -765,3 +833,121 @@ class SwitchPanelDataTest(unittest.TestCase):
         self.assertIn("codex", switch_panel(
             {"state": "damaged", "settings": {"providers": ["codex"]}}, 100, palette,
         ).plain)
+
+
+@unittest.skipIf(textual is None, "the console needs the tui extra")
+class AccountsScreenSwitchTest(ConsoleAppTest):
+    def _accounts_view(self, *, engine_pid: int | None = None) -> engine.AccountsView:
+        def acct(
+            provider: str, profile: str, used: int, *, active: bool = False, label: str | None = None,
+        ) -> engine.Account:
+            return engine.Account(
+                key=f"{provider}:{profile}",
+                provider=provider,
+                profile=profile,
+                status="ready",
+                used_percent=used,
+                usage_source="provider",
+                reading_age_seconds=5,
+                windows=(engine.UsageWindow("5h", used, None),),
+                tokens=0,
+                calls=0,
+                cooldown_seconds=0,
+                last_error=None,
+                active=active,
+                switchable=True,
+                label=label,
+            )
+
+        return engine.AccountsView(
+            accounts=(
+                acct("codex", "alpha", 10, active=True),
+                acct("codex", "beta", 20),
+                acct("claude", "cswap-2", 30, active=True, label="slot-two"),
+                acct("claude", "cswap-10", 0),
+            ),
+            taken_at=1.0,
+            engine_pid=engine_pid,
+        )
+
+    def _run_with_accounts(self, view: engine.AccountsView, scenario):
+        from firstchair.console.app import FirstchairConsole
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = _project(Path(tmp), "alpha")
+            with mock.patch.object(engine, "accounts", return_value=view), \
+                    mock.patch.object(engine, "seats", return_value=engine.seats_offline()):
+                app = FirstchairConsole(root)
+
+                async def drive():
+                    async with app.run_test(size=(100, 40)) as pilot:
+                        for _ in range(50):
+                            if app.snap.accounts.accounts:
+                                break
+                            await pilot.pause(0.1)
+                        await scenario(app, pilot)
+
+                asyncio.run(drive())
+
+    def test_accounts_screen_groups_skips_headers_and_switches_when_stopped(self):
+        view = self._accounts_view(engine_pid=None)
+
+        async def scenario(app, pilot):
+            from textual.widgets import ListView
+
+            from firstchair.console.app import AccountsScreen, Row
+
+            with mock.patch.object(control, "switch_account", return_value={"profile": "beta"}) as switch:
+                await pilot.press("a")
+                for _ in range(30):
+                    await pilot.pause(0.1)
+                    if isinstance(app.screen, AccountsScreen) and app.screen.query(Row):
+                        break
+                self.assertIsInstance(app.screen, AccountsScreen)
+                rows = list(app.screen.query(Row))
+                self.assertEqual(
+                    [r.key for r in rows],
+                    ["__group__:codex", "codex:alpha", "codex:beta",
+                     "__group__:claude", "claude:cswap-2", "claude:cswap-10"],
+                )
+                self.assertTrue(rows[0].disabled)
+                self.assertTrue(rows[3].disabled)
+                # Cursor starts on first real account (skipping the codex header).
+                self.assertEqual(app.screen.highlighted(), "codex:alpha")
+                # Arrow down to codex:beta and press s to switch manually.
+                await pilot.press("down")
+                await pilot.pause(0.1)
+                self.assertEqual(app.screen.highlighted(), "codex:beta")
+                await pilot.press("s")
+                await pilot.pause(0.2)
+                switch.assert_called_once_with("codex", "beta")
+                # Arrow down past codex:beta skips __group__:claude and lands on claude:cswap-2.
+                await pilot.press("down")
+                await pilot.pause(0.1)
+                self.assertEqual(app.screen.highlighted(), "claude:cswap-2")
+                # Selecting claude:cswap-10 (click / ListView.Selected) switches via cswap.
+                app.screen.query_one("#items", ListView).post_message(ListView.Selected(app.screen.query_one("#items", ListView), rows[5], 5))
+                await pilot.pause(0.2)
+                self.assertEqual(switch.call_args_list[-1].args, ("claude", "cswap-10"))
+
+        self._run_with_accounts(view, scenario)
+
+    def test_accounts_screen_blocks_manual_switch_while_engine_runs(self):
+        view = self._accounts_view(engine_pid=9999)
+
+        async def scenario(app, pilot):
+            from firstchair.console.app import AccountsScreen, Row
+
+            with mock.patch.object(control, "switch_account") as switch:
+                await pilot.press("a")
+                for _ in range(30):
+                    await pilot.pause(0.1)
+                    if isinstance(app.screen, AccountsScreen) and app.screen.query(Row):
+                        break
+                await pilot.press("down")
+                await pilot.pause(0.1)
+                await pilot.press("s")
+                await pilot.pause(0.2)
+                switch.assert_not_called()
+
+        self._run_with_accounts(view, scenario)

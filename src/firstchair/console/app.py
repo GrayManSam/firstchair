@@ -65,6 +65,7 @@ Screen { background: $background; }
 }
 
 #items ListItem { margin-bottom: 1; }
+#items ListItem.group-header { margin-top: 1; margin-bottom: 0; }
 WorkersScreen #items ListItem, RunsScreen #items ListItem { margin-bottom: 0; }
 
 #menu ListItem.-highlight, #menu:focus ListItem.-highlight,
@@ -126,18 +127,21 @@ Scores
 Workers
   enter  the worker's reply, or its output while it runs
 
-Auto-switch (u): cswap's dashboard for Codex, Grok and Copilot
+Auto-switch (u): switch engine for Codex, Grok, Copilot and Antigravity
   l  go live / back to dry-run (live asks first)
   t  switch threshold      b  balance or threshold-only strategy
   g  start or stop the engine (it keeps running after the console closes)
+  s  open Accounts to switch manually (when the engine is stopped)
   f  poll now
   Grok sessions already open move to the new account on their next
-  request. Codex and Copilot sessions finish on the old one, never
-  interrupted; new sessions (or codex resume --last) use the new one.
+  request. Codex, Copilot and Antigravity sessions finish on the old one,
+  never interrupted; new sessions use the new one.
 
 Accounts
-  x  clear the highlighted account's cooldown
-  r  read usage again (each provider's own usage screen; no prompt is sent)
+  ↑ ↓ / click    choose an account within its provider group
+  enter / s      switch active account (when auto-switch engine is stopped)
+  x              clear the highlighted account's cooldown
+  r              read usage again (each provider's own usage screen; no prompt is sent)
 
 The console reads the same records as conduct status, delegate list and
 auth usage. Work it starts runs as a normal firstchair process in the
@@ -167,10 +171,12 @@ class MenuItem(ListItem):
 class Row(ListItem):
     """One live row: a key (score, job or account), its text and a state signature."""
 
-    def __init__(self, key: str, text: Text, state: str = "") -> None:
-        super().__init__(Static(text))
+    def __init__(self, key: str, text: Text, state: str = "", *, disabled: bool = False) -> None:
+        super().__init__(Static(text), disabled=disabled)
         self.key = key
         self.state = state
+        if disabled:
+            self.add_class("group-header")
 
     def update(self, text: Text) -> None:
         # A rebuild can clear the row while an older update is still queued.
@@ -362,6 +368,9 @@ class LiveList(Screen):
         self.watch(self.app, "generation", self._rebuild)
         self.watch(self.app, "theme", self._rebuild)
 
+    def title_text(self) -> str:
+        return self.TITLE_TEXT
+
     def rows(self, width: int, palette: Palette) -> list[tuple[str, Text, str]]:
         """(key, text, state signature) for every row."""
         raise NotImplementedError
@@ -383,6 +392,7 @@ class LiveList(Screen):
             self._rebuilding = False
 
     async def _rebuild_once(self) -> None:
+        self.query_one("#list-title", Static).update(self.title_text())
         listview = self.query_one("#items", ListView)
         rows = self.rows((self.size.width or 80) - 6, self.app.palette)
         if not rows:
@@ -397,9 +407,18 @@ class LiveList(Screen):
             return
         previous = self.highlighted()
         await listview.clear()
-        await listview.extend(Row(key, text, state) for key, text, state in rows)
+        await listview.extend(
+            Row(key, text, state, disabled=key.startswith("__group__:"))
+            for key, text, state in rows
+        )
         self._keys = keys
-        listview.index = keys.index(previous) if previous in keys else 0
+        if previous in keys and not previous.startswith("__group__:"):
+            listview.index = keys.index(previous)
+        else:
+            listview.index = next(
+                (i for i, key in enumerate(keys) if not key.startswith("__group__:")),
+                0,
+            )
 
     def _flash(self, item: Row) -> None:
         if not item.has_class("flash"):
@@ -408,7 +427,9 @@ class LiveList(Screen):
 
     def highlighted(self) -> str | None:
         item = self.query_one("#items", ListView).highlighted_child
-        return item.key if isinstance(item, Row) and item.key else None
+        if isinstance(item, Row) and item.key and not item.disabled:
+            return item.key
+        return None
 
     def action_cursor(self, direction: str) -> None:
         items = self.query_one("#items", ListView)
@@ -478,17 +499,72 @@ class RunsScreen(LiveList):
 
 
 class AccountsScreen(LiveList):
-    TITLE_TEXT = "accounts · ┃ marks the switch point · x clear cooldown · r refresh usage"
+    TITLE_TEXT = "accounts · grouped by provider · click/enter/s switch · x clear cooldown · r refresh usage"
     EMPTY_TEXT = "No accounts yet. Add one with firstchair auth login PROVIDER NAME, or cswap add."
     BINDINGS = [
         *LiveList.BINDINGS,
+        Binding("enter", "switch_account", "Switch", priority=True),
+        Binding("s", "switch_account", "Switch"),
         Binding("x", "clear", "Clear cooldown"),
         Binding("r", "app.refresh_usage", "Refresh usage"),
     ]
 
+    def title_text(self) -> str:
+        pid = self.app.snap.accounts.engine_pid
+        if pid:
+            return f"accounts · grouped by provider · engine running (PID {pid}) · x clear · r refresh"
+        return self.TITLE_TEXT
+
     def rows(self, width: int, palette: Palette) -> list[tuple[str, Text, str]]:
         view = self.app.snap.accounts
-        return [(a.key, render.account_card(a, width, view, palette), a.status) for a in view.accounts]
+        groups: dict[str, list[engine.Account]] = {}
+        for acc in view.accounts:
+            groups.setdefault(acc.provider, []).append(acc)
+        order = [p for p in engine.PROVIDER_ORDER if p in groups] + [
+            p for p in groups if p not in engine.PROVIDER_ORDER
+        ]
+        can_switch = view.engine_pid is None
+        out: list[tuple[str, Text, str]] = []
+        for provider in order:
+            members = groups[provider]
+            active = next((a.profile for a in members if a.active), "")
+            out.append((
+                f"__group__:{provider}",
+                render.account_group_header(provider, members, palette, can_switch=can_switch),
+                f"{len(members)}:{active}:{'manual' if can_switch else 'auto'}",
+            ))
+            for acc in members:
+                state = f"{acc.status}:{'active' if acc.active else ''}"
+                out.append((acc.key, render.account_card(acc, width, view, palette, grouped=True), state))
+        return out
+
+    async def on_list_view_selected(self, event: ListView.Selected) -> None:
+        if isinstance(event.item, Row) and event.item.key and not event.item.disabled:
+            self._switch_key(event.item.key)
+
+    def action_switch_account(self) -> None:
+        if key := self.highlighted():
+            self._switch_key(key)
+
+    def _switch_key(self, key: str) -> None:
+        view = self.app.snap.accounts
+        acc = next((a for a in view.accounts if a.key == key), None)
+        if acc is None:
+            return
+        if view.engine_pid is not None and acc.provider != "claude":
+            self.app.notify(
+                f"Stop the auto-switch engine (PID {view.engine_pid}) before switching manually",
+                severity="warning",
+                title="Auto-switch active",
+            )
+            return
+        if not acc.switchable:
+            self.app.notify(f"{acc.key} cannot be switched here", severity="warning")
+            return
+        if acc.active:
+            self.app.notify(f"{acc.key} is already active")
+            return
+        self.app.switch_account(acc.provider, acc.profile)
 
     def action_clear(self) -> None:
         if key := self.highlighted():
@@ -583,6 +659,7 @@ class SwitchScreen(Screen):
         Binding("t", "threshold", "Threshold"),
         Binding("b", "strategy", "Strategy"),
         Binding("g", "engine", "Start/stop engine"),
+        Binding("s", "manual_switch", "Switch account"),
         Binding("f", "poll", "Poll now"),
         Binding("escape,q", "app.pop_screen", "Back"),
         Binding("question_mark", "app.help", "Help", show=False),
@@ -594,7 +671,7 @@ class SwitchScreen(Screen):
     def __init__(self) -> None:
         super().__init__()
         self.view: dict = {}
-        self._shown: tuple[float, str] | None = None  # The newest event already in the log.
+        self._shown: tuple[float, str, str, str] | None = None  # The newest event already in the log.
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="switch-top"):
@@ -625,12 +702,17 @@ class SwitchScreen(Screen):
         if rebuild:
             log.clear()
             self._shown = None
-        keys = [(float(e.get("at", 0)), str(e.get("text"))) for e in events]
+        keys = [
+            (float(e.get("at", 0)), str(e.get("kind") or ""), str(e.get("provider") or ""), str(e.get("text")))
+            for e in events
+        ]
         start = 0
-        if self._shown is not None and self._shown in keys:
-            start = keys.index(self._shown) + 1
-        elif self._shown is not None:
-            log.clear()  # The log was trimmed under us: draw it again.
+        if self._shown is not None:
+            idx = next((i for i in range(len(keys) - 1, -1, -1) if keys[i] == self._shown), None)
+            if idx is not None:
+                start = idx + 1
+            else:
+                log.clear()  # The log was trimmed under us: draw it again.
         for event in events[start:]:
             log.write(render.event_line(event, palette))
         if events:
@@ -702,6 +784,16 @@ class SwitchScreen(Screen):
             return
         self.app._lane("switch-poke", control.switch_poke,
                        lambda _r: self.app.notify("Polling now…", title="Auto-switch", timeout=2))
+
+    def action_manual_switch(self) -> None:
+        if pid := self.view.get("pid"):
+            self.app.notify(
+                f"Stop the auto-switch engine (PID {pid}) first (press g), then switch manually in Accounts.",
+                severity="warning",
+                title="Auto-switch active",
+            )
+            return
+        self.app.action_open("accounts")
 
 
 SCREENS: dict[str, type[Screen]] = {
@@ -966,6 +1058,18 @@ class FirstchairConsole(App):
             self._poll_accounts()
 
         self._lane("cooldown", partial(control.clear_cooldown, key), apply)
+
+    def switch_account(self, provider: str, profile: str) -> None:
+        def apply(result: object) -> None:
+            data = result if isinstance(result, dict) else {}
+            note = str(data.get("sessionNote") or data.get("detail") or "").strip()
+            body = f"Switched {provider} to {profile}"
+            if note:
+                body = f"{body} — {note}"
+            self.notify(body, title="Account switched", timeout=6)
+            self._poll_accounts()
+
+        self._lane(f"switch-{provider}", partial(control.switch_account, provider, profile), apply)
 
     # -- scores -------------------------------------------------------------------------
 

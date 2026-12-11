@@ -325,6 +325,29 @@ def clear_cooldown(key: str) -> list[str]:
     return rotation.clear_cooldowns(rotation.ledger_path(), [key])
 
 
+def switch_account(provider: str, profile: str) -> dict[str, object]:
+    """Manually switch a provider's active sign-in to ``profile`` when the auto-switch engine is stopped."""
+    from .. import accounts, switcher
+
+    if provider in switcher.PROVIDERS and switcher.engine_pid() is not None:
+        raise ControlError(
+            "The auto-switch engine is running. Stop it first (u → g) to switch accounts manually."
+        )
+    if provider == "claude":
+        if not cswap.is_cswap_profile(provider, profile):
+            raise ControlError(f"cannot switch claude profile {profile}; use cswap")
+        try:
+            return cswap.switch_profile(profile)
+        except (OSError, ValueError) as error:
+            raise ControlError(str(error)) from None
+    try:
+        return accounts.use_signin(
+            provider, profile, None, strict=False, source="user", reason="manual switch from console",
+        )
+    except (OSError, ValueError) as error:
+        raise ControlError(str(error)) from None
+
+
 def refresh_free_usage() -> list[str]:
     """Ask for real usage where asking sends no prompt: on POSIX, every reader.
 
