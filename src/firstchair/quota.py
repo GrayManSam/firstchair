@@ -820,6 +820,16 @@ def _read_quota(provider: str, profile: str | None, *, timeout: float = 15.0) ->
         if provider in {"copilot", "agy"}:
             if os.name != "posix":
                 return None
+            if provider == "agy" and profile is not None:
+                # Antigravity reads its single active sign-in from the desktop keyring, not $HOME.
+                # Probing an inactive profile would read the active account's quota and misattribute it.
+                from . import accounts as fc_accounts
+                try:
+                    active = fc_accounts.current_signin("agy").get("profile")
+                except (OSError, ValueError):
+                    return None
+                if active != profile:
+                    return None
             reader = read_copilot_tui_quota if provider == "copilot" else read_agy_tui_quota
             return reader(executable, env, timeout=max(timeout, 45.0))
         return read_codex_quota(executable, env, timeout=timeout)

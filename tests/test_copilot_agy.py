@@ -538,5 +538,47 @@ class TeamTests(unittest.TestCase):
         self.assertTrue(set(providers) <= {"claude", "copilot"})
 
 
+class SingleProviderAndAgyRotationTests(unittest.TestCase):
+    def test_single_provider_review_falls_back_to_sole_team_provider(self):
+        with mock.patch.object(delegate.shutil, "which", return_value="/usr/local/bin/agy"):
+            provider, reason = delegate.select_route(
+                "auto", "agy", "read", kind="review", avoid=frozenset({"agy"}), team=frozenset({"agy"}),
+            )
+            self.assertEqual(provider, "agy")
+            self.assertEqual(reason, {"rule": "self", "kind": "review"})
+
+            # Multi-provider team still avoids the built provider when another is available.
+            provider2, _ = delegate.select_route(
+                "auto", "agy", "read", kind="review", avoid=frozenset({"agy"}), team=frozenset({"agy", "codex"}),
+            )
+            self.assertEqual(provider2, "codex")
+
+    def test_read_quota_skips_inactive_agy_profile_instead_of_misattributing(self):
+        from firstchair import accounts as fc_accounts
+        from firstchair import quota as fc_quota
+
+        with mock.patch("firstchair.live.live_environment", return_value={}), \
+             mock.patch("firstchair.live.find_executable", return_value="/usr/bin/agy"), \
+             mock.patch("firstchair.live.provider_version", return_value="1.5.29"), \
+             mock.patch.object(fc_quota, "check_version"), \
+             mock.patch.object(fc_accounts, "current_signin", return_value={"profile": "scharles"}), \
+             mock.patch.object(fc_quota, "read_agy_tui_quota") as probe:
+            self.assertIsNone(fc_quota.read_quota("agy", "sparco"))
+            probe.assert_not_called()
+
+    def test_activate_agy_profile_switches_only_when_different(self):
+        from firstchair import accounts as fc_accounts
+
+        with mock.patch.object(fc_accounts, "current_signin", return_value={"profile": "scharles"}), \
+             mock.patch.object(fc_accounts, "use_signin") as use_mock:
+            delegate._activate_agy_profile("scharles")
+            use_mock.assert_not_called()
+
+            delegate._activate_agy_profile("sparco")
+            use_mock.assert_called_once_with(
+                "agy", "sparco", None, strict=False, source="auto", reason="worker account rotation",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

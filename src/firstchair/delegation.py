@@ -1135,7 +1135,8 @@ def select_route(
     ]
     if not order:
         # Grok writes are never chosen automatically: they need --allow-grok-write and seat self.
-        fallback = lead not in avoid and not (lead == "grok" and mode == "write")
+        solo_team = team is not None and len(team) == 1 and lead in team
+        fallback = (lead not in avoid or solo_team) and not (lead == "grok" and mode == "write")
         if fallback and (team is None or lead in team) and shutil.which(lead) is not None:
             return lead, {"rule": "self", "kind": kind}
         raise DelegateError(f"no eligible {mode} worker for {LEAD_NAMES[lead]} is on PATH")
@@ -1470,6 +1471,24 @@ def save_logs(job: Job, runtime_dir: Path, label: str) -> None:
             continue
 
 
+def _activate_agy_profile(profile: str) -> None:
+    """Load the chosen Antigravity profile into the desktop keyring when it is not already active."""
+    from . import accounts as fc_accounts
+
+    try:
+        active = fc_accounts.current_signin("agy").get("profile")
+    except (OSError, ValueError):
+        active = None
+    if active == profile:
+        return
+    try:
+        fc_accounts.use_signin(
+            "agy", profile, None, strict=False, source="auto", reason="worker account rotation",
+        )
+    except (OSError, ValueError) as error:
+        raise DelegateError(f"could not switch agy account to {profile}: {error}") from None
+
+
 def launch_job(
     args: argparse.Namespace, *,
     stop: threading.Event | None = None,
@@ -1486,6 +1505,12 @@ def launch_job(
     # The task is checked before an account is chosen or a worktree made.
     task = read_task(args)
     repo, provider, env, name, timeout, choice, reason, model, tier = _resolve(args)
+    if provider == "agy" and choice.account.profile is not None:
+        if setup_lock is not None:
+            with setup_lock:
+                _activate_agy_profile(choice.account.profile)
+        else:
+            _activate_agy_profile(choice.account.profile)
     session = session_id(args, create=True)
     declared = check_paths(getattr(args, "paths", None))
     job = Job(
