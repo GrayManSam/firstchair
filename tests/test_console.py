@@ -331,6 +331,16 @@ class ControlTest(unittest.TestCase):
         path = self.state / "firstchair" / "console" / "settings.json"
         self.assertEqual(path.stat().st_mode & 0o077, 0)
 
+    def test_settings_of_the_wrong_type_are_dropped_on_read(self):
+        path = self.state / "firstchair" / "console" / "settings.json"
+        control.save_setting("theme", 7)
+        control.save_setting("team", ["codex", 3])
+        control.save_setting("setup_seen", "yes")
+        control.save_setting("last_score", {"score": "s.json", "lead": None})
+        self.assertTrue(path.exists())
+        self.assertEqual(control.load_settings(), {"team": ["codex"], "last_score": {"score": "s.json"}})
+        self.assertEqual(control.read_settings({"last_score": "s.json", "setup_seen": True}), {"setup_seen": True})
+
     def test_plan_checks_the_score_like_conduct_run(self):
         score = _score_file(self.base / "score.json",
                             {"name": "look", "seat": "codex", "mode": "read", "task": "Read the tests"},
@@ -588,7 +598,7 @@ class SetupControlTest(unittest.TestCase):
     def test_check_reads_the_sign_in_without_a_prompt(self):
         from firstchair import live, quota
 
-        ready = {"executable": "/fake/agy", "version": "1.5.20", "contract": "verified"}
+        ready = live.Probe("/fake/agy", "1.5.20", "verified")
         with mock.patch.object(live, "readiness", return_value=ready), \
                 mock.patch.object(quota, "read_quota", return_value=object()) as read:
             status = control.check_setup("agy")
@@ -597,7 +607,7 @@ class SetupControlTest(unittest.TestCase):
         with mock.patch.object(live, "readiness", return_value=ready), \
                 mock.patch.object(quota, "read_quota", return_value=None):
             self.assertEqual(control.check_setup("agy").next_step, "sign-in")
-        missing = {"executable": None, "version": None, "contract": "missing"}
+        missing = live.Probe(None, None, "missing")
         with mock.patch.object(live, "readiness", return_value=missing), \
                 mock.patch.object(quota, "read_quota", side_effect=AssertionError("not asked")):
             status = control.check_setup("grok")
@@ -607,7 +617,7 @@ class SetupControlTest(unittest.TestCase):
     def test_a_passed_test_survives_a_recheck_of_the_same_version(self):
         from firstchair import live, quota
 
-        ready = {"executable": "/fake/codex", "version": "1.0.0", "contract": "verified"}
+        ready = live.Probe("/fake/codex", "1.0.0", "verified")
         before = control.SetupStatus("codex", True, "1.0.0", "verified", True, "ok")
         with mock.patch.object(live, "readiness", return_value=ready), \
                 mock.patch.object(quota, "read_quota", return_value=object()):

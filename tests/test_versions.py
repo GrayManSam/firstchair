@@ -1,7 +1,7 @@
 import unittest
 
 from firstchair.provider import ProviderError
-from firstchair.versions import check_version, read_version
+from firstchair.versions import check_version, read_version, version_error
 
 
 class VersionTests(unittest.TestCase):
@@ -46,3 +46,10 @@ class VersionTests(unittest.TestCase):
             with self.subTest(stdout=stdout):
                 with self.assertRaisesRegex(ProviderError, "^unsupported_provider_version$"):
                     read_version("grok", stdout)
+
+    def test_version_error_names_only_the_codes_a_version_check_ends_in(self):
+        for code in ("provider_unavailable", "unsupported_provider_version"):
+            with self.subTest(code=code):
+                self.assertEqual(version_error(ProviderError(code)), code)
+        with self.assertRaisesRegex(ProviderError, "^provider_timeout$"):
+            version_error(ProviderError("provider_timeout"))

@@ -33,7 +33,7 @@ from .grok_jsonl import parse_grok_jsonl
 from .provider import ProviderError, _subprocess_environment, run_bounded
 from .redaction import _is_secret_name
 from .usage import Reply, Usage
-from .versions import SUPPORTED_CONTRACTS, check_version, read_version, support_note
+from .versions import SUPPORTED_CONTRACTS, ProbeContract, check_version, read_version, support_note, version_error
 
 PROVIDERS = ("codex", "claude", "grok", "copilot", "agy")
 # Every stage name a run record may hold, across all run patterns.
@@ -133,7 +133,7 @@ class Probe:
 
     executable: str | None
     version: str | None
-    contract: str  # verified | compatible | missing | an error code
+    contract: ProbeContract
 
     @property
     def supported(self) -> bool:
@@ -149,17 +149,16 @@ def probe(provider: str, env: dict[str, str]) -> Probe:
     try:
         version = provider_version(provider, env, executable)
     except ProviderError as error:
-        return Probe(executable, None, str(error))
+        return Probe(executable, None, version_error(error))
     try:
         return Probe(executable, version, check_version(provider, version))
     except ProviderError as error:
-        return Probe(executable, version, str(error))
+        return Probe(executable, version, version_error(error))
 
 
-def readiness(provider: str, profile: str | None = None) -> dict[str, object]:
-    """Report executable, version and contract support without running a model."""
-    found = probe(provider, live_environment(provider, profile))
-    return {"executable": found.executable, "version": found.version, "contract": found.contract}
+def readiness(provider: str, profile: str | None = None) -> Probe:
+    """Probe the CLI with the account's environment, without running a model."""
+    return probe(provider, live_environment(provider, profile))
 
 
 def build_command(provider: str, workspace: Path | None, prompt_file: Path) -> tuple[tuple[str, ...], bool]:
@@ -658,7 +657,7 @@ def merge_usage(first: dict[str, Any], second: dict[str, Any]) -> dict[str, obje
         return Usage().as_record()
 
     def add(key: str) -> int | None:
-        values = [value for usage in known if isinstance(value := usage.get(key), int) and type(value) is int]
+        values = [value for usage in known if type(value := usage.get(key)) is int]
         return sum(values) if values else None
 
     both = all(usage.get("provenance") == "measured" for usage in (first, second))
@@ -688,18 +687,17 @@ def total_usage(stages: dict[str, dict[str, object]], attempted: int | None = No
 
 def describe(providers: dict[str, LiveProvider]) -> dict[str, object]:
     """Dry-run view of the live roles."""
-    return {
-        role: {
+    def seat(provider: LiveProvider) -> dict[str, object]:
+        found = readiness(provider.provider, provider.profile)
+        return {
             "provider": provider.provider,
             "workspace": str(provider.workspace) if provider.workspace else "temporary",
             "profile": provider.profile,
-            **{
-                key: value for key, value in readiness(provider.provider, provider.profile).items()
-                if key != "executable"
-            },
+            "version": found.version,
+            "contract": found.contract,
         }
-        for role, provider in providers.items()
-    }
+
+    return {role: seat(provider) for role, provider in providers.items()}
 
 
 def dumps(value: object) -> str:

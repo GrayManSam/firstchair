@@ -20,8 +20,14 @@ COMPATIBLE = {
     "agy": ((1, 5, 20), (1, 6, 0)),
 }
 
-# Contracts a seat may run under. Anything else is an error code.
-SUPPORTED_CONTRACTS = ("verified", "compatible")
+# Contracts a seat may run under.
+Contract = Literal["verified", "compatible"]
+SUPPORTED_CONTRACTS: tuple[Contract, ...] = ("verified", "compatible")
+# The ProviderError codes a version check can end in.
+VersionError = Literal["provider_unavailable", "unsupported_provider_version"]
+VERSION_ERRORS: tuple[VersionError, ...] = ("provider_unavailable", "unsupported_provider_version")
+# What one probe of a CLI reports: a contract, no CLI at all, or why the check failed.
+ProbeContract = Contract | Literal["missing"] | VersionError
 
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 VERSION_CANDIDATE = re.compile(r"(?:^|[\s(\[])([0-9]+(?:\.[0-9]+){2}[^\s()\[\]]*)")
@@ -29,7 +35,7 @@ VERSION_CANDIDATE = re.compile(r"(?:^|[\s(\[])([0-9]+(?:\.[0-9]+){2}[^\s()\[\]]*
 
 def read_version(provider: str, output: str) -> str:
     # Copilot ends its version line with a full stop: "GitHub Copilot CLI 1.0.117."
-    candidates = [str(candidate).rstrip(".") for candidate in VERSION_CANDIDATE.findall(output)]
+    candidates = [match.group(1).rstrip(".") for match in VERSION_CANDIDATE.finditer(output)]
     if provider not in VERIFIED or len(candidates) != 1 or not VERSION.fullmatch(candidates[0]):
         raise ProviderError("unsupported_provider_version")
     return candidates[0]
@@ -47,7 +53,7 @@ def support_note(provider: str, version: str | None) -> str:
     return f"found {found}; supported {supported_range(provider)}"
 
 
-def check_version(provider: str, version: str) -> Literal["verified", "compatible"]:
+def check_version(provider: str, version: str) -> Contract:
     if provider not in VERIFIED or not VERSION.fullmatch(version):
         raise ProviderError("unsupported_provider_version")
     if version in VERIFIED[provider]:
@@ -60,3 +66,12 @@ def check_version(provider: str, version: str) -> Literal["verified", "compatibl
     if low <= parts < high:
         return "compatible"
     raise ProviderError("unsupported_provider_version")
+
+
+def version_error(error: ProviderError) -> VersionError:
+    """The code of a failed version check. Any other failure is not ours to name."""
+    code = str(error)
+    for known in VERSION_ERRORS:
+        if code == known:
+            return known
+    raise error

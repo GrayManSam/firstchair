@@ -4,6 +4,10 @@ Antigravity replaces its own binary in place when it updates (the old file
 is kept beside it as ``agy.<timestamp>.old``), so the version on disk can
 change between two commands. Doctor must report what run will see, and both
 must name the versions Firstchair supports.
+
+These tests guard the shared probe. They do not reproduce the disagreement
+reported in #42: the agreement test passes on main as well, so that report
+stays open until a real doctor/run disagreement is captured.
 """
 
 import contextlib
@@ -17,6 +21,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from firstchair.cli import main
+from firstchair.live import Probe, readiness
 from firstchair.versions import COMPATIBLE
 
 FAKE_AGY = """#!{python}
@@ -88,7 +93,26 @@ class DoctorRunAgreeTests(unittest.TestCase):
         self.assertIn(f"supported >={self.low}, <{self.high}", error)
         self.assertFalse((self.state / "runs").exists())
 
+    def test_readiness_returns_the_typed_probe_doctor_and_run_share(self) -> None:
+        self.version_file.write_text(self.low)
+        self.assertEqual(readiness("agy").supported, True)
+        cases = (
+            (self.unsupported, self.unsupported, "unsupported_provider_version"),
+            ("not a version", None, "unsupported_provider_version"),
+        )
+        for text, version, contract in cases:
+            with self.subTest(version=text):
+                self.version_file.write_text(text)
+                found = readiness("agy")
+                self.assertIsInstance(found, Probe)
+                self.assertEqual((found.version, found.contract, found.supported), (version, contract, False))
+        self.version_file.unlink()  # --version now fails: the CLI is there but cannot answer.
+        self.assertEqual(readiness("agy").contract, "provider_unavailable")
+        with patch.dict(os.environ, {"PATH": str(self.state)}):
+            self.assertEqual(readiness("agy"), Probe(None, None, "missing"))
+
     def test_doctor_never_reports_ready_for_a_version_run_refuses(self) -> None:
+        # A guard, not a reproduction of #42: it passes on main too.
         for version in (self.low, self.unsupported, "not a version"):
             with self.subTest(version=version):
                 self.version_file.write_text(version)

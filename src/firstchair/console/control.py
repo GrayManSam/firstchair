@@ -20,9 +20,11 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypedDict
 
 from .. import cswap
 from ..strict_json import load_json
+from ..versions import SUPPORTED_CONTRACTS, ProbeContract
 from .engine import Job, Score
 
 # One lead-session ID for everything this console process starts.
@@ -48,7 +50,7 @@ def console_dir() -> Path:
     return directory
 
 
-def _read(path: Path) -> dict:
+def _read(path: Path) -> dict[str, object]:
     try:
         data = load_json(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, ValueError):
@@ -56,15 +58,50 @@ def _read(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _write(path: Path, data: dict) -> None:
+def _write(path: Path, data: dict[str, object]) -> None:
     from ..workflow import save
 
     save(path, data)
 
 
-def load_settings() -> dict:
+class LastScore(TypedDict, total=False):
+    score: str
+    lead: str
+
+
+class ConsoleSettings(TypedDict, total=False):
+    """The console's own settings. A field of the wrong type is dropped on read."""
+
+    theme: str
+    team: list[str]
+    setup_seen: bool
+    last_score: LastScore
+
+
+def read_settings(data: dict[str, object]) -> ConsoleSettings:
+    """Keep the fields the console knows, each only when its type is right."""
+    settings: ConsoleSettings = {}
+    theme, team, seen, last = (data.get(key) for key in ("theme", "team", "setup_seen", "last_score"))
+    if isinstance(theme, str):
+        settings["theme"] = theme
+    if isinstance(team, list):
+        settings["team"] = [name for name in team if isinstance(name, str)]
+    if isinstance(seen, bool):
+        settings["setup_seen"] = seen
+    if isinstance(last, dict):
+        record: LastScore = {}
+        score, lead = last.get("score"), last.get("lead")
+        if isinstance(score, str):
+            record["score"] = score
+        if isinstance(lead, str):
+            record["lead"] = lead
+        settings["last_score"] = record
+    return settings
+
+
+def load_settings() -> ConsoleSettings:
     try:
-        return _read(console_dir() / "settings.json")
+        return read_settings(_read(console_dir() / "settings.json"))
     except (OSError, ValueError):
         return {}
 
@@ -80,7 +117,7 @@ def _launch_key(root: Path, name: str) -> str:
     return f"{root}::{name}"
 
 
-def launches() -> dict[str, dict]:
+def launches() -> dict[str, dict[str, object]]:
     try:
         records = _read(console_dir() / "launches.json")
     except (OSError, ValueError):
@@ -88,7 +125,7 @@ def launches() -> dict[str, dict]:
     return {key: value for key, value in records.items() if isinstance(value, dict)}
 
 
-def _remember(root: Path, name: str, record: dict) -> None:
+def _remember(root: Path, name: str, record: dict[str, object]) -> None:
     path = console_dir() / "launches.json"
     records = _read(path)
     records[_launch_key(root, name)] = {**record, "at": int(time.time())}
@@ -130,7 +167,7 @@ class ScorePlan:
     name: str
     limit: int
     rotate: bool
-    parts: tuple[dict, ...]
+    parts: tuple[dict[str, object], ...]
     team: tuple[str, ...] | None = None  # None: every provider
 
 
@@ -310,8 +347,9 @@ def early_failure(root: Path, name: str) -> str | None:
             data = json.loads(line)
         except ValueError:
             continue
-        if isinstance(data, dict) and isinstance(data.get("error"), str):
-            return data["error"]
+        error = data.get("error") if isinstance(data, dict) else None
+        if isinstance(error, str):
+            return error
     return None
 
 
@@ -386,14 +424,14 @@ class SetupStatus:
     provider: str
     installed: bool = False
     version: str | None = None
-    contract: str | None = None  # verified | compatible | an error code | None (not asked)
+    contract: ProbeContract | None = None  # None: not asked
     signed_in: bool | None = None  # None: not checked yet
     test: str | None = None  # "ok", an error code, or None (not run)
     detail: str = ""
 
     @property
     def supported(self) -> bool:
-        return self.contract in ("verified", "compatible")
+        return self.contract in SUPPORTED_CONTRACTS
 
     @property
     def next_step(self) -> str:
@@ -422,16 +460,14 @@ def check_setup(provider: str, previous: SetupStatus | None = None) -> SetupStat
 
     if provider not in WORKER_PROVIDERS:
         raise ControlError(f"unknown provider {provider}")
-    report = readiness(provider)
-    installed = report.get("executable") is not None
-    version = report.get("version") if isinstance(report.get("version"), str) else None
-    contract = report.get("contract") if isinstance(report.get("contract"), str) else None
+    found = readiness(provider)
+    version, contract = found.version, found.contract
     test = previous.test if previous is not None and previous.version == version else None
-    if not installed:
+    if found.executable is None:
         return SetupStatus(provider, contract="missing",
                            detail=f"not on PATH · get it from {INSTALL_HINTS[provider]}")
     status = SetupStatus(provider, True, version, contract, None, test)
-    if contract not in ("verified", "compatible"):
+    if not found.supported:
         return status
     if provider in PROBE_COSTS_USAGE:
         return SetupStatus(provider, True, version, contract, None, test,

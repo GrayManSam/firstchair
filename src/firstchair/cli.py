@@ -35,7 +35,7 @@ from .handoff import WorkerReview
 from .provider import ExecutionLimits, ProviderError, SyntheticProvider
 from .quota import Quota, read_quota
 from .rotation import MAX_ACCOUNTS, Policy, Rotation, Seat, ledger_path, read_policy
-from .versions import SUPPORTED_CONTRACTS, support_note, supported_range
+from .versions import support_note, supported_range
 from .sessions import SESSION_ENV, require_owner, resolve_session
 from .state_listing import list_runs
 from .workflow import (
@@ -76,7 +76,7 @@ def legacy_main(argv: list[str] | None = None) -> int:
 def _verified_providers() -> list[str]:
     """Live providers on PATH whose version passes the check, as doctor reports them."""
     def probe(name: str) -> str | None:
-        return name if readiness(name)["contract"] in SUPPORTED_CONTRACTS else None
+        return name if readiness(name).supported else None
 
     found = run_bounded([partial(probe, name) for name in LIVE_PROVIDERS], limit=len(LIVE_PROVIDERS))
     return [name for name in found if name is not None]
@@ -313,20 +313,16 @@ def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
             if not args.offline:
                 def probe(name: str, current: str | bool | None) -> dict[str, str | bool | None]:
                     # The same fresh probe the gate before a run uses (issue #42).
-                    report = readiness(name)
-                    found, judged = report.get("version"), report.get("contract")
-                    version = found if isinstance(found, str) else None
-                    contract = judged if isinstance(judged, str) else None
-                    supported = contract in SUPPORTED_CONTRACTS
+                    found = readiness(name)
                     fields: dict[str, str | bool | None] = {
-                        "version": version,
-                        "contract": contract,
+                        "version": found.version,
+                        "contract": found.contract,
                         "supported": supported_range(name),
-                        "readiness": "ready" if supported else current,
-                        "enabled": supported,
+                        "readiness": "ready" if found.supported else current,
+                        "enabled": found.supported,
                     }
-                    if contract == "unsupported_provider_version":
-                        fields["hint"] = support_note(name, version)
+                    if found.contract == "unsupported_provider_version":
+                        fields["hint"] = support_note(name, found.version)
                     return fields
 
                 probed = run_bounded(
