@@ -542,18 +542,18 @@ class LiveFailoverTests(unittest.TestCase):
         )
 
     def test_fallback_walks_the_named_accounts_after_a_failed_sign_in(self):
-        # Issue #41: --profile personal --fallback codex:charles-county stopped
+        # Issue #41: --profile personal --fallback codex:profile-b stopped
         # after one attempt. Every named account of the provider is tried.
         personal = _Seat("codex", "personal", [ProviderError("provider_exit")])
-        charles = _Seat("codex", "charles-county", [ProviderError("authorization_failed")])
+        second = _Seat("codex", "profile-b", [ProviderError("authorization_failed")])
         hello = _Seat("codex", "hello-county", ["plan"])
-        session = LiveSession(personal, personal, (charles, hello))
+        session = LiveSession(personal, personal, (second, hello))
         self.assertEqual(session.plan("task"), "plan")
         self.assertEqual(session.stages["plan"]["profile"], "hello-county")
         self.assertEqual(session.attempted, 3)
         self.assertEqual(
             [(item["profile"], item["error"]) for item in session.exhausted],
-            [("personal", "provider_exit"), ("charles-county", "authorization_failed")],
+            [("personal", "provider_exit"), ("profile-b", "authorization_failed")],
         )
 
     def test_one_remaining_provider_does_every_later_stage(self):

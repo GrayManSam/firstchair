@@ -384,7 +384,7 @@ class RotationTests(unittest.TestCase):
                 self.ledger.unlink(missing_ok=True)
                 revoked = Seat("codex", None, [ProviderError(code)])
                 good = Seat("codex", "hello-county", [measured("draft", 5)])
-                spare = Seat("codex", "samuel-county", [measured("draft", 5)])
+                spare = Seat("codex", "profile-a", [measured("draft", 5)])
                 critic = Seat("grok", None)
                 session = LiveSession(
                     revoked, critic, (good, spare), rotation=Rotation(self.ledger, policy, self.clock),

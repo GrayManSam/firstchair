@@ -88,7 +88,7 @@ class AccountTests(unittest.TestCase):
         from firstchair.provider import ProviderError
         from firstchair.usage import Reply, Usage
 
-        for name in ("revoked", "hello-county", "samuel-county"):
+        for name in ("revoked", "hello-county", "profile-a"):
             profile_home("codex", name, create=True)
 
         def ask(seat, prompt):
@@ -99,7 +99,7 @@ class AccountTests(unittest.TestCase):
             return Reply("FIRSTCHAIR_SMOKE_OK\n", Usage("measured", 1, 1))
 
         for name, code, status in (
-            ("revoked", 1, "provider_exit"), ("hello-county", 0, "ready"), ("samuel-county", 0, "ready"),
+            ("revoked", 1, "provider_exit"), ("hello-county", 0, "ready"), ("profile-a", 0, "ready"),
         ):
             output = io.StringIO()
             with (
