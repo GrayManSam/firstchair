@@ -38,7 +38,7 @@ from typing import Protocol
 
 from . import cswap
 from .accounts import private_directory, profile_root
-from .fallback import is_account_failure, is_transient
+from .fallback import is_transient
 from .parallel import run_bounded
 from .quota import PROBE_COSTS_USAGE, READERS, SLOW_READERS, Quota, read_record
 from .usage import MAX_TOKEN_COUNT, Usage
@@ -171,11 +171,12 @@ def recent_events(entry: dict[str, object], since: float) -> list[Event]:
 def rests(error: str) -> bool:
     """True when a failure should keep rotation off the account for a while.
 
-    Running out of usage passes with time. A refused or revoked sign-in does
-    not, but a rest stops rotation from sending every stage to it until
-    someone signs in again, which clears the rest.
+    Running out of usage passes with time. A refused sign-in does not, but a
+    rest stops rotation from sending every stage to it until someone signs in
+    again, which clears the rest. A plain ``provider_exit`` may be a crash,
+    not the account, so it moves the stage on but rests nothing.
     """
-    return is_transient(error) or is_account_failure(error)
+    return is_transient(error) or error == "authorization_failed"
 
 
 def record(

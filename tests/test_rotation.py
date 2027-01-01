@@ -388,9 +388,10 @@ class RotationTests(unittest.TestCase):
                     [{"provider": "codex", "profile": None, "error": code, "stage": "plan"}],
                 )
                 self.assertEqual(critic.prompts, [])
-                # The failed account rests, so the next run does not pick it first.
+                # A refused sign-in rests the account. A plain exit may be a
+                # crash, so it only moves the stage on, as for delegate workers.
                 self.assertEqual(standing("codex", read_ledger(self.ledger), policy, self.now)["status"],
-                                 "cooling_down")
+                                 "cooling_down" if code == "authorization_failed" else "ready")
 
     def test_a_failed_sign_in_never_hands_the_stage_to_another_provider(self):
         policy = Policy()
