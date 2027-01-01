@@ -22,7 +22,7 @@ from typing import Any
 
 from . import cswap
 from .accounts import CREDENTIAL_OVERRIDES, HOME_VARIABLE, account_environment, profile_home
-from .fallback import is_transient
+from .fallback import is_account_failure, is_transient
 from .rotation import Rotation, account_key
 from .agy_json import forget_agy_conversation, parse_agy_json
 from .claude_json import parse_claude_stream_reply
@@ -139,6 +139,7 @@ def readiness(provider: str) -> dict[str, object]:
 
 def build_command(provider: str, workspace: Path | None, prompt_file: Path) -> tuple[tuple[str, ...], bool]:
     """Return a read-only argv and whether the prompt goes to stdin."""
+    argv: tuple[str, ...]
     if provider == "codex":
         argv = (
             "codex", "--ask-for-approval", "never", "exec", "--ephemeral",
@@ -249,9 +250,11 @@ class LiveProvider:
                 prompt_file.write_bytes(payload)
                 argv, use_stdin = build_command(self.provider, self.workspace, prompt_file)
                 argv = (self.executable or find_executable(self.provider, env), *argv[1:])
-                if cswap.is_cswap_profile(self.provider, self.profile):
-                    # Same claude arguments, launched on the cswap slot.
-                    argv = tuple(cswap.wrap_command(argv, self.profile, self.cswap_executable))
+                if self.profile is not None and cswap.is_cswap_profile(self.provider, self.profile):
+                    # Same claude arguments, launched on the cswap slot. A seat
+                    # built with a known version skipped prepare(), so find cswap now.
+                    launcher = self.cswap_executable or cswap.require_cswap(env)
+                    argv = tuple(cswap.wrap_command(argv, self.profile, launcher))
                 cwd = str(self.workspace) if self.workspace is not None else scratch
                 with TemporaryFile() as request:
                     if use_stdin:
@@ -399,8 +402,9 @@ class LiveSession:
         self.task = task
         self.stages = _saved_stages(record.get("stages"))
         plan = self.stages.get("plan")
-        if isinstance(plan, dict) and isinstance(plan.get("text"), str):
-            self.plan_text = plan["text"]
+        plan_text = plan.get("text") if isinstance(plan, dict) else None
+        if isinstance(plan_text, str):
+            self.plan_text = plan_text
         else:
             outputs = record.get("stage_outputs")
             saved = outputs.get("plan") if isinstance(outputs, dict) else None
@@ -427,7 +431,7 @@ class LiveSession:
 
     def roster(self) -> list[dict[str, object]]:
         """Each seat with the roles it holds, so a resume keeps the same roles."""
-        entries = []
+        entries: list[dict[str, object]] = []
         for seat in self.seats():
             key = (seat.provider, seat.profile)
             roles = [
@@ -469,24 +473,33 @@ class LiveSession:
                 }
                 self.selections.append(selection)
         error: ProviderError | None = None
+        # After a sign-in failure only that provider's other accounts may answer.
+        only_provider: str | None = None
         for seat in seats:
+            if only_provider is not None and seat.provider != only_provider:
+                continue
             with self._lock:
                 self.attempted += 1
             started, clock = datetime.now(UTC), monotonic()
             try:
                 reply = seat.ask(prompt)
             except ProviderError as caught:
+                code = str(caught)
                 with self._lock:
                     if self.rotation is not None:
-                        self.rotation.observe(seat, None, str(caught))
-                    if not is_transient(str(caught)):
+                        self.rotation.observe(seat, None, code)
+                    account_failure = is_account_failure(code)
+                    if not account_failure and not is_transient(code):
                         raise
+                    # Every account tried is on the record, with its error.
                     self.exhausted.append({
                         "provider": seat.provider,
                         "profile": seat.profile,
-                        "error": str(caught),
+                        "error": code,
                         "stage": stage,
                     })
+                if account_failure:
+                    only_provider = seat.provider
                 error = caught
                 continue
             with self._lock:
@@ -608,7 +621,7 @@ def merge_usage(first: dict[str, Any], second: dict[str, Any]) -> dict[str, obje
         return Usage().as_record()
 
     def add(key: str) -> int | None:
-        values = [usage.get(key) for usage in known if type(usage.get(key)) is int]
+        values = [value for usage in known if isinstance(value := usage.get(key), int) and type(value) is int]
         return sum(values) if values else None
 
     both = all(usage.get("provenance") == "measured" for usage in (first, second))

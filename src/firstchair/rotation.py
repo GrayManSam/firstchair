@@ -32,12 +32,13 @@ import time
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 
 from . import cswap
 from .accounts import private_directory, profile_root
-from .fallback import is_transient
+from .fallback import is_account_failure, is_transient
 from .parallel import run_bounded
 from .quota import PROBE_COSTS_USAGE, READERS, SLOW_READERS, Quota, read_record
 from .usage import MAX_TOKEN_COUNT, Usage
@@ -150,14 +151,31 @@ def read_ledger(path: Path) -> dict[str, dict[str, object]]:
     return accounts
 
 
+# One use of an account: when, and the tokens it sent when they were measured.
+Event = tuple[float, int | None]
+
+
+def recent_events(entry: dict[str, object], since: float) -> list[Event]:
+    """The entry's events after ``since``. ``read_ledger`` has checked their shape."""
+    saved = entry.get("events")
+    events: list[Event] = []
+    for event in saved if isinstance(saved, list) else ():
+        if not isinstance(event, list) or len(event) != 2:
+            continue
+        when, tokens = event
+        if isinstance(when, (int, float)) and (tokens is None or isinstance(tokens, int)) and when > since:
+            events.append((when, tokens))
+    return events
+
+
 def rests(error: str) -> bool:
     """True when a failure should keep rotation off the account for a while.
 
-    Running out of usage passes with time. A refused sign-in does not, but a
-    rest stops rotation from sending every stage to it until someone signs in
-    again, which clears the rest.
+    Running out of usage passes with time. A refused or revoked sign-in does
+    not, but a rest stops rotation from sending every stage to it until
+    someone signs in again, which clears the rest.
     """
-    return is_transient(error) or error == "authorization_failed"
+    return is_transient(error) or is_account_failure(error)
 
 
 def record(
@@ -168,7 +186,7 @@ def record(
     with _locked(path):
         accounts = read_ledger(path)
         entry = accounts.setdefault(key, {"events": [], "cooldown_until": None, "last_error": None})
-        events = [event for event in entry["events"] if event[0] > now - policy.window_seconds]  # type: ignore[union-attr]
+        events = recent_events(entry, now - policy.window_seconds)
         if error is not None:
             if rests(error):
                 entry["cooldown_until"] = now + policy.cooldown_seconds
@@ -177,10 +195,10 @@ def record(
             tokens = None
             if usage is not None and usage.provenance == "measured":
                 tokens = (usage.input_tokens or 0) + (usage.output_tokens or 0)
-            events.append([now, tokens])
+            events.append((now, tokens))
             entry["cooldown_until"] = None
             entry["last_error"] = None
-        entry["events"] = events[-_MAX_EVENTS:]
+        entry["events"] = [list(event) for event in events[-_MAX_EVENTS:]]
         save(path, {"schema_version": 1, "accounts": accounts})
 
 
@@ -216,7 +234,7 @@ def standing(
 ) -> dict[str, object]:
     """What Firstchair knows about one account inside the window."""
     entry = accounts.get(key, {})
-    events = [event for event in entry.get("events", []) if event[0] > now - policy.window_seconds]  # type: ignore[union-attr]
+    events = recent_events(entry, now - policy.window_seconds)
     tokens = sum(event[1] or 0 for event in events)
     until = entry.get("cooldown_until")
     cooling = max(0.0, until - now) if isinstance(until, (int, float)) else 0.0
@@ -334,7 +352,7 @@ class Rotation:
         readings: dict[str, Quota] = {}
         for start in range(0, len(keys), 4):
             wave = keys[start:start + 4]
-            found = run_bounded([lambda key=key: reader(stale[key]) for key in wave], limit=len(wave))
+            found = run_bounded([partial(reader, stale[key]) for key in wave], limit=len(wave))
             readings.update({key: quota for key, quota in zip(wave, found) if quota is not None})
             self.unreadable.update(key for key, quota in zip(wave, found) if quota is None)
         store_quota(self.path, readings)
