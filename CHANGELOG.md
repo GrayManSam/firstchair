@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- A failed sign-in no longer ends a run after one attempt (#41). With
+  `--rotate-accounts` or `--fallback`, `provider_exit` (Codex exits this way
+  when its refresh token was revoked) and `authorization_failed` move the
+  stage to the provider's next named account, never to another provider.
+  Every account tried is listed in `exhausted` with its error, and a
+  refused sign-in rests the account. `auth check codex --probe` runs one
+  read-only turn, so a revoked Codex profile no longer reads as
+  authenticated.
+- `doctor`, dry runs and the gate before a run share one fresh version
+  probe (#42). Doctor reports each live provider's `supported` range and a
+  `hint` with the found version when it is unsupported, and the run error
+  names the same range.
+
 ## 0.1.0a11
 
 - Ctrl-C stops the workers. `conduct` handled SIGTERM but not Ctrl-C: with
