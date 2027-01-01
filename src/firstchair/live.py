@@ -33,7 +33,7 @@ from .grok_jsonl import parse_grok_jsonl
 from .provider import ProviderError, _subprocess_environment, run_bounded
 from .redaction import _is_secret_name
 from .usage import Reply, Usage
-from .versions import check_version, read_version
+from .versions import SUPPORTED_CONTRACTS, check_version, read_version, support_note
 
 PROVIDERS = ("codex", "claude", "grok", "copilot", "agy")
 # Every stage name a run record may hold, across all run patterns.
@@ -122,19 +122,44 @@ def provider_version(provider: str, env: dict[str, str] | None = None, executabl
     return read_version(provider, output.decode("utf-8", errors="replace"))
 
 
-def readiness(provider: str) -> dict[str, object]:
-    """Report executable, version and contract support without running a model."""
-    executable = shutil.which(provider)
-    report: dict[str, object] = {"executable": executable, "version": None, "contract": "missing"}
-    if executable is None:
-        return report
+@dataclass(frozen=True)
+class Probe:
+    """One fresh version check of a provider CLI.
+
+    Doctor, dry runs and the gate before a run all use ``probe``, so they
+    cannot disagree about the same binary. Nothing is cached: a CLI that
+    updates itself in place (Antigravity does) is judged as it is now.
+    """
+
+    executable: str | None
+    version: str | None
+    contract: str  # verified | compatible | missing | an error code
+
+    @property
+    def supported(self) -> bool:
+        return self.contract in SUPPORTED_CONTRACTS
+
+
+def probe(provider: str, env: dict[str, str]) -> Probe:
+    """Run ``PROVIDER --version`` now and judge the answer against the gate."""
     try:
-        version = provider_version(provider)
-        report["version"] = version
-        report["contract"] = check_version(provider, version)
+        executable = find_executable(provider, env)
+    except ProviderError:
+        return Probe(None, None, "missing")
+    try:
+        version = provider_version(provider, env, executable)
     except ProviderError as error:
-        report["contract"] = str(error)
-    return report
+        return Probe(executable, None, str(error))
+    try:
+        return Probe(executable, version, check_version(provider, version))
+    except ProviderError as error:
+        return Probe(executable, version, str(error))
+
+
+def readiness(provider: str, profile: str | None = None) -> dict[str, object]:
+    """Report executable, version and contract support without running a model."""
+    found = probe(provider, live_environment(provider, profile))
+    return {"executable": found.executable, "version": found.version, "contract": found.contract}
 
 
 def build_command(provider: str, workspace: Path | None, prompt_file: Path) -> tuple[tuple[str, ...], bool]:
@@ -206,6 +231,7 @@ class LiveProvider:
     version: str | None = None
     executable: str | None = None
     cswap_executable: str | None = None  # set by prepare() for a cswap-N profile
+    probed: Probe | None = None  # the last version check prepare() ran
 
     def __post_init__(self) -> None:
         if self.provider not in PROVIDERS:
@@ -221,14 +247,25 @@ class LiveProvider:
         """Check the installed version once before any stage runs."""
         if self.version is None:
             env = live_environment(self.provider, self.profile)
-            executable = find_executable(self.provider, env)
-            version = provider_version(self.provider, env, executable)
-            check_version(self.provider, version)
+            self.probed = found = probe(self.provider, env)
+            if found.contract == "missing":
+                raise ProviderError("provider_unavailable")
+            if not found.supported or found.executable is None or found.version is None:
+                raise ProviderError(found.contract)
+            executable, version = found.executable, found.version
             if cswap.is_cswap_profile(self.provider, self.profile):
                 # Gate cswap as strictly as the provider: refuse before any stage.
                 self.cswap_executable = cswap.require_cswap(env)
             self.executable, self.version = executable, version
         return self.version
+
+    def not_ready(self, error: ProviderError) -> str:
+        """Why the gate refused this seat, with the supported versions when that is the reason."""
+        detail = ""
+        if str(error) == "unsupported_provider_version":
+            found = self.probed.version if self.probed is not None else None
+            detail = f" ({support_note(self.provider, found)})"
+        return f"{self.provider} is not ready: {error}{detail}. Run firstchair doctor"
 
     def ask(self, prompt: str) -> Reply:
         version = self.prepare()
@@ -656,7 +693,10 @@ def describe(providers: dict[str, LiveProvider]) -> dict[str, object]:
             "provider": provider.provider,
             "workspace": str(provider.workspace) if provider.workspace else "temporary",
             "profile": provider.profile,
-            **{key: value for key, value in readiness(provider.provider).items() if key != "executable"},
+            **{
+                key: value for key, value in readiness(provider.provider, provider.profile).items()
+                if key != "executable"
+            },
         }
         for role, provider in providers.items()
     }
