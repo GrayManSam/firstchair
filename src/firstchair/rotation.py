@@ -117,6 +117,24 @@ def _locked(path: Path) -> Generator[None]:
         os.close(handle)
 
 
+# One use of an account: when, and the tokens it sent when they were measured.
+Event = tuple[float, int | None]
+
+
+def read_event(event: object) -> Event | None:
+    """One ledger event, or None when its shape is wrong. A bool is not a number here."""
+    if not isinstance(event, list) or len(event) != 2:
+        return None
+    when, tokens = event
+    if isinstance(when, bool) or not isinstance(when, (int, float)) or not math.isfinite(when):
+        return None
+    if tokens is None:
+        return when, None
+    if isinstance(tokens, bool) or not isinstance(tokens, int) or not 0 <= tokens <= MAX_TOKEN_COUNT:
+        return None
+    return when, tokens
+
+
 def read_ledger(path: Path) -> dict[str, dict[str, object]]:
     """Return the accounts in the ledger. A ledger that cannot be trusted is refused."""
     try:
@@ -131,13 +149,8 @@ def read_ledger(path: Path) -> dict[str, dict[str, object]]:
     for entry in accounts.values():
         if not isinstance(entry, dict) or not isinstance(entry.get("events"), list):
             raise ValueError("invalid account ledger")
-        for event in entry["events"]:
-            if (
-                not isinstance(event, list) or len(event) != 2
-                or type(event[0]) not in (int, float) or not math.isfinite(event[0])
-                or not (event[1] is None or (type(event[1]) is int and 0 <= event[1] <= MAX_TOKEN_COUNT))
-            ):
-                raise ValueError("invalid account ledger")
+        if any(read_event(event) is None for event in entry["events"]):
+            raise ValueError("invalid account ledger")
         until = entry.get("cooldown_until")
         if until is not None and (type(until) not in (int, float) or not math.isfinite(until)):
             raise ValueError("invalid account ledger")
@@ -151,21 +164,11 @@ def read_ledger(path: Path) -> dict[str, dict[str, object]]:
     return accounts
 
 
-# One use of an account: when, and the tokens it sent when they were measured.
-Event = tuple[float, int | None]
-
-
 def recent_events(entry: dict[str, object], since: float) -> list[Event]:
-    """The entry's events after ``since``. ``read_ledger`` has checked their shape."""
+    """The entry's events after ``since``, each checked the way ``read_ledger`` checks it."""
     saved = entry.get("events")
-    events: list[Event] = []
-    for event in saved if isinstance(saved, list) else ():
-        if not isinstance(event, list) or len(event) != 2:
-            continue
-        when, tokens = event
-        if isinstance(when, (int, float)) and (tokens is None or isinstance(tokens, int)) and when > since:
-            events.append((when, tokens))
-    return events
+    events = (read_event(event) for event in (saved if isinstance(saved, list) else ()))
+    return [event for event in events if event is not None and event[0] > since]
 
 
 def rests(error: str) -> bool:
