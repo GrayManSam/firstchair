@@ -81,6 +81,49 @@ class AccountTests(unittest.TestCase):
             self.assertEqual(main(["auth", "check", "claude", "--probe"]), 1)
         self.assertEqual(json.loads(output.getvalue()), {"provider": "claude", "status": "rate_limited"})
 
+    def test_codex_probe_runs_a_real_turn_so_a_revoked_sign_in_fails(self):
+        # Issue #41: `auth check codex P` said authenticated for revoked
+        # profiles. --probe asks for a reply through the same path a run uses.
+        from firstchair import live
+        from firstchair.provider import ProviderError
+        from firstchair.usage import Reply, Usage
+
+        for name in ("revoked", "hello-county", "samuel-county"):
+            profile_home("codex", name, create=True)
+
+        def ask(seat, prompt):
+            self.assertEqual(seat.provider, "codex")
+            self.assertIn("FIRSTCHAIR_SMOKE_OK", prompt)
+            if seat.profile == "revoked":
+                raise ProviderError("provider_exit")
+            return Reply("FIRSTCHAIR_SMOKE_OK\n", Usage("measured", 1, 1))
+
+        for name, code, status in (
+            ("revoked", 1, "provider_exit"), ("hello-county", 0, "ready"), ("samuel-county", 0, "ready"),
+        ):
+            output = io.StringIO()
+            with (
+                self.subTest(profile=name),
+                patch("firstchair.accounts.shutil.which", return_value="/fake/codex"),
+                patch.object(live.LiveProvider, "ask", ask),
+                contextlib.redirect_stdout(output),
+            ):
+                self.assertEqual(main(["auth", "check", "codex", name, "--probe"]), code)
+                self.assertEqual(json.loads(output.getvalue()), {"provider": "codex", "status": status})
+
+    def test_a_probe_reply_other_than_the_fixed_one_is_not_ready(self):
+        from firstchair import live
+        from firstchair.usage import Reply, Usage
+
+        output = io.StringIO()
+        with (
+            patch("firstchair.accounts.shutil.which", return_value="/fake/codex"),
+            patch.object(live.LiveProvider, "ask", return_value=Reply("something else", Usage("measured", 1, 1))),
+            contextlib.redirect_stdout(output),
+        ):
+            self.assertEqual(main(["auth", "check", "codex", "--probe"]), 1)
+        self.assertEqual(json.loads(output.getvalue()), {"provider": "codex", "status": "malformed_response"})
+
     def test_profiles_reject_traversal_symlinks_and_shared_permissions(self):
         with self.assertRaisesRegex(ValueError, "profile names"):
             profile_home("codex", "../elsewhere", create=True)
