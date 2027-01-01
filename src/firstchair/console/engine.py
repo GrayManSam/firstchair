@@ -24,10 +24,12 @@ import os
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 
 from .. import cswap
 from ..strict_json import load_json
+from ..versions import SUPPORTED_CONTRACTS, ProbeContract
 
 STATE_DIR = ".firstchair"
 # Projects searched below a directory that is not itself a checkout.
@@ -139,11 +141,11 @@ class Seat:
     provider: str
     installed: bool
     version: str | None = None
-    contract: str | None = None  # verified | compatible | unsupported | None (not asked)
+    contract: ProbeContract | None = None  # None: not asked
 
     @property
     def ready(self) -> bool:
-        return self.contract in ("verified", "compatible")
+        return self.contract in SUPPORTED_CONTRACTS
 
 
 @dataclass(frozen=True)
@@ -316,9 +318,9 @@ def _int_or_none(value: object) -> int | None:
     return value if type(value) is int else None
 
 
-def read_part(row: dict, now: float) -> Part:
+def read_part(row: dict[str, object], now: float) -> Part:
     raw_usage = row.get("usage")
-    usage: dict = raw_usage if isinstance(raw_usage, dict) else {}
+    usage: dict[str, object] = raw_usage if isinstance(raw_usage, dict) else {}
     status = str(row.get("status") or "queued")
     elapsed = _int_or_none(row.get("elapsed_seconds"))
     ended = _timestamp(row.get("ended_at"))
@@ -357,7 +359,7 @@ def read_scores(project: str, root: Path, now: float) -> list[Score]:
             continue
         status = str(board.get("status") or "unknown")
         raw_rows = board.get("parts")
-        rows: list = raw_rows if isinstance(raw_rows, list) else []
+        rows: list[object] = raw_rows if isinstance(raw_rows, list) else []
         session = board.get("session")
         scores.append(Score(
             project=project,
@@ -396,7 +398,7 @@ def read_jobs(project: str, root: Path) -> list[Job]:
             elapsed = max(0, now - started)
         session = saved.get("session")
         raw_usage = saved.get("usage")
-        usage: dict = raw_usage if isinstance(raw_usage, dict) else {}
+        usage: dict[str, object] = raw_usage if isinstance(raw_usage, dict) else {}
         jobs.append(Job(
             project=project,
             root=root,
@@ -464,7 +466,7 @@ def _windows(quota_record: object, now: float) -> tuple[UsageWindow, ...]:
     return tuple(shown)
 
 
-def _cswap_readings(now: float) -> dict[str, dict | None]:
+def _cswap_readings(now: float) -> dict[str, dict[str, object] | None]:
     """Every cswap slot and its quota record (None when cswap's reading is stale).
 
     One ``cswap list --json`` call. It sends no prompt and costs no usage.
@@ -548,22 +550,15 @@ def seats() -> tuple[Seat, ...]:
     from ..live import PROVIDERS, readiness
     from ..parallel import run_bounded
 
-    def probe(name: str) -> Seat:
-        report = readiness(name)
-        version = report.get("version")
-        contract = report.get("contract")
-        return Seat(
-            name,
-            report.get("executable") is not None,
-            version if isinstance(version, str) else None,
-            contract if isinstance(contract, str) else None,
-        )
-
     offline = {seat.provider: seat for seat in seats_offline()}
-    probed = run_bounded(
-        [lambda name=name: probe(name) if offline[name].installed else offline[name] for name in PROVIDERS],
-        limit=len(PROVIDERS),
-    )
+
+    def probe(name: str) -> Seat:
+        if not offline[name].installed:
+            return offline[name]
+        found = readiness(name)
+        return Seat(name, found.executable is not None, found.version, found.contract)
+
+    probed = run_bounded([partial(probe, name) for name in PROVIDERS], limit=len(PROVIDERS))
     return tuple(probed)
 
 

@@ -619,7 +619,11 @@ as the default `auth.json` is refused.
 check sends a small fixed prompt because its CLI has no status subcommand.
 Claude's `--probe` sends a fixed prompt and reports `rate_limited` for
 HTTP 429. A signed-in Claude account can still be rate limited. Retry after
-the provider's allowance resets.
+the provider's allowance resets. Codex's `login status` only sees that
+credentials exist, so a revoked refresh token still reads as signed in;
+`auth check codex NAME --probe` runs one read-only turn through the same
+adapter a run uses and reports `ready` or the failure code
+(`provider_exit`, `authorization_failed`, `rate_limited`).
 
 [Codex authentication](https://learn.chatgpt.com/docs/auth) ·
 [Claude Code authentication](https://code.claude.com/docs/en/authentication) ·

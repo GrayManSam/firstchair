@@ -22,7 +22,7 @@ from typing import Any
 
 from . import cswap
 from .accounts import CREDENTIAL_OVERRIDES, HOME_VARIABLE, account_environment, profile_home
-from .fallback import is_transient
+from .fallback import is_account_failure, is_transient
 from .rotation import Rotation, account_key
 from .agy_json import forget_agy_conversation, parse_agy_json
 from .claude_json import parse_claude_stream_reply
@@ -33,7 +33,7 @@ from .grok_jsonl import parse_grok_jsonl
 from .provider import ProviderError, _subprocess_environment, run_bounded
 from .redaction import _is_secret_name
 from .usage import Reply, Usage
-from .versions import check_version, read_version
+from .versions import SUPPORTED_CONTRACTS, ProbeContract, check_version, read_version, support_note, version_error
 
 PROVIDERS = ("codex", "claude", "grok", "copilot", "agy")
 # Every stage name a run record may hold, across all run patterns.
@@ -122,23 +122,48 @@ def provider_version(provider: str, env: dict[str, str] | None = None, executabl
     return read_version(provider, output.decode("utf-8", errors="replace"))
 
 
-def readiness(provider: str) -> dict[str, object]:
-    """Report executable, version and contract support without running a model."""
-    executable = shutil.which(provider)
-    report: dict[str, object] = {"executable": executable, "version": None, "contract": "missing"}
-    if executable is None:
-        return report
+@dataclass(frozen=True)
+class Probe:
+    """One fresh version check of a provider CLI.
+
+    Doctor, dry runs and the gate before a run all use ``probe``, so they
+    cannot disagree about the same binary. Nothing is cached: a CLI that
+    updates itself in place (Antigravity does) is judged as it is now.
+    """
+
+    executable: str | None
+    version: str | None
+    contract: ProbeContract
+
+    @property
+    def supported(self) -> bool:
+        return self.contract in SUPPORTED_CONTRACTS
+
+
+def probe(provider: str, env: dict[str, str]) -> Probe:
+    """Run ``PROVIDER --version`` now and judge the answer against the gate."""
     try:
-        version = provider_version(provider)
-        report["version"] = version
-        report["contract"] = check_version(provider, version)
+        executable = find_executable(provider, env)
+    except ProviderError:
+        return Probe(None, None, "missing")
+    try:
+        version = provider_version(provider, env, executable)
     except ProviderError as error:
-        report["contract"] = str(error)
-    return report
+        return Probe(executable, None, version_error(error))
+    try:
+        return Probe(executable, version, check_version(provider, version))
+    except ProviderError as error:
+        return Probe(executable, version, version_error(error))
+
+
+def readiness(provider: str, profile: str | None = None) -> Probe:
+    """Probe the CLI with the account's environment, without running a model."""
+    return probe(provider, live_environment(provider, profile))
 
 
 def build_command(provider: str, workspace: Path | None, prompt_file: Path) -> tuple[tuple[str, ...], bool]:
     """Return a read-only argv and whether the prompt goes to stdin."""
+    argv: tuple[str, ...]
     if provider == "codex":
         argv = (
             "codex", "--ask-for-approval", "never", "exec", "--ephemeral",
@@ -205,6 +230,7 @@ class LiveProvider:
     version: str | None = None
     executable: str | None = None
     cswap_executable: str | None = None  # set by prepare() for a cswap-N profile
+    probed: Probe | None = None  # the last version check prepare() ran
 
     def __post_init__(self) -> None:
         if self.provider not in PROVIDERS:
@@ -220,14 +246,25 @@ class LiveProvider:
         """Check the installed version once before any stage runs."""
         if self.version is None:
             env = live_environment(self.provider, self.profile)
-            executable = find_executable(self.provider, env)
-            version = provider_version(self.provider, env, executable)
-            check_version(self.provider, version)
+            self.probed = found = probe(self.provider, env)
+            if found.contract == "missing":
+                raise ProviderError("provider_unavailable")
+            if not found.supported or found.executable is None or found.version is None:
+                raise ProviderError(found.contract)
+            executable, version = found.executable, found.version
             if cswap.is_cswap_profile(self.provider, self.profile):
                 # Gate cswap as strictly as the provider: refuse before any stage.
                 self.cswap_executable = cswap.require_cswap(env)
             self.executable, self.version = executable, version
         return self.version
+
+    def not_ready(self, error: ProviderError) -> str:
+        """Why the gate refused this seat, with the supported versions when that is the reason."""
+        detail = ""
+        if str(error) == "unsupported_provider_version":
+            found = self.probed.version if self.probed is not None else None
+            detail = f" ({support_note(self.provider, found)})"
+        return f"{self.provider} is not ready: {error}{detail}. Run firstchair doctor"
 
     def ask(self, prompt: str) -> Reply:
         version = self.prepare()
@@ -249,9 +286,11 @@ class LiveProvider:
                 prompt_file.write_bytes(payload)
                 argv, use_stdin = build_command(self.provider, self.workspace, prompt_file)
                 argv = (self.executable or find_executable(self.provider, env), *argv[1:])
-                if cswap.is_cswap_profile(self.provider, self.profile):
-                    # Same claude arguments, launched on the cswap slot.
-                    argv = tuple(cswap.wrap_command(argv, self.profile, self.cswap_executable))
+                if self.profile is not None and cswap.is_cswap_profile(self.provider, self.profile):
+                    # Same claude arguments, launched on the cswap slot. A seat
+                    # built with a known version skipped prepare(), so find cswap now.
+                    launcher = self.cswap_executable or cswap.require_cswap(env)
+                    argv = tuple(cswap.wrap_command(argv, self.profile, launcher))
                 cwd = str(self.workspace) if self.workspace is not None else scratch
                 with TemporaryFile() as request:
                     if use_stdin:
@@ -399,8 +438,9 @@ class LiveSession:
         self.task = task
         self.stages = _saved_stages(record.get("stages"))
         plan = self.stages.get("plan")
-        if isinstance(plan, dict) and isinstance(plan.get("text"), str):
-            self.plan_text = plan["text"]
+        plan_text = plan.get("text") if isinstance(plan, dict) else None
+        if isinstance(plan_text, str):
+            self.plan_text = plan_text
         else:
             outputs = record.get("stage_outputs")
             saved = outputs.get("plan") if isinstance(outputs, dict) else None
@@ -427,7 +467,7 @@ class LiveSession:
 
     def roster(self) -> list[dict[str, object]]:
         """Each seat with the roles it holds, so a resume keeps the same roles."""
-        entries = []
+        entries: list[dict[str, object]] = []
         for seat in self.seats():
             key = (seat.provider, seat.profile)
             roles = [
@@ -469,24 +509,33 @@ class LiveSession:
                 }
                 self.selections.append(selection)
         error: ProviderError | None = None
+        # After a sign-in failure only that provider's other accounts may answer.
+        only_provider: str | None = None
         for seat in seats:
+            if only_provider is not None and seat.provider != only_provider:
+                continue
             with self._lock:
                 self.attempted += 1
             started, clock = datetime.now(UTC), monotonic()
             try:
                 reply = seat.ask(prompt)
             except ProviderError as caught:
+                code = str(caught)
                 with self._lock:
                     if self.rotation is not None:
-                        self.rotation.observe(seat, None, str(caught))
-                    if not is_transient(str(caught)):
+                        self.rotation.observe(seat, None, code)
+                    account_failure = is_account_failure(code)
+                    if not account_failure and not is_transient(code):
                         raise
+                    # Every account tried is on the record, with its error.
                     self.exhausted.append({
                         "provider": seat.provider,
                         "profile": seat.profile,
-                        "error": str(caught),
+                        "error": code,
                         "stage": stage,
                     })
+                if account_failure:
+                    only_provider = seat.provider
                 error = caught
                 continue
             with self._lock:
@@ -608,7 +657,7 @@ def merge_usage(first: dict[str, Any], second: dict[str, Any]) -> dict[str, obje
         return Usage().as_record()
 
     def add(key: str) -> int | None:
-        values = [usage.get(key) for usage in known if type(usage.get(key)) is int]
+        values = [value for usage in known if type(value := usage.get(key)) is int]
         return sum(values) if values else None
 
     both = all(usage.get("provenance") == "measured" for usage in (first, second))
@@ -638,15 +687,17 @@ def total_usage(stages: dict[str, dict[str, object]], attempted: int | None = No
 
 def describe(providers: dict[str, LiveProvider]) -> dict[str, object]:
     """Dry-run view of the live roles."""
-    return {
-        role: {
+    def seat(provider: LiveProvider) -> dict[str, object]:
+        found = readiness(provider.provider, provider.profile)
+        return {
             "provider": provider.provider,
             "workspace": str(provider.workspace) if provider.workspace else "temporary",
             "profile": provider.profile,
-            **{key: value for key, value in readiness(provider.provider).items() if key != "executable"},
+            "version": found.version,
+            "contract": found.contract,
         }
-        for role, provider in providers.items()
-    }
+
+    return {role: seat(provider) for role, provider in providers.items()}
 
 
 def dumps(value: object) -> str:

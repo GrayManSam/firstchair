@@ -9,6 +9,7 @@ from typing import Any
 from unittest.mock import patch
 
 from firstchair.cli import main
+from firstchair.live import Probe
 
 
 class DoctorParallelTests(unittest.TestCase):
@@ -37,7 +38,7 @@ class DoctorParallelTests(unittest.TestCase):
             "agy": "verified",
         }
 
-        def fake_readiness(name: str) -> dict[str, object]:
+        def fake_readiness(name: str) -> Probe:
             nonlocal current, peak
             with lock:
                 current += 1
@@ -47,7 +48,7 @@ class DoctorParallelTests(unittest.TestCase):
             finally:
                 with lock:
                     current -= 1
-            return {"version": f"{name}-9.9.9", "contract": contracts[name]}
+            return Probe(f"/fake/{name}", f"{name}-9.9.9", contracts[name])
 
         with patch("firstchair.inventory.shutil.which", return_value="/tmp/fixture-provider"), \
                 patch("firstchair.cli.readiness", side_effect=fake_readiness) as readiness:
@@ -98,7 +99,7 @@ class DoctorParallelTests(unittest.TestCase):
             return [item() for item in calls]
 
         with patch("firstchair.cli.run_bounded", side_effect=one_wave) as bounded, \
-                patch("firstchair.cli.readiness", return_value={"version": "1.2.3", "contract": "verified"}):
+                patch("firstchair.cli.readiness", return_value=Probe("/fake/cli", "1.2.3", "verified")):
             payload = self._doctor("doctor")
 
         bounded.assert_called_once()

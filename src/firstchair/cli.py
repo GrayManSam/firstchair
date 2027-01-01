@@ -4,10 +4,11 @@ import argparse
 import json
 import re
 import sys
+from collections.abc import Callable
 from time import monotonic
 from functools import partial
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from . import accounts, describe_version
 from .config import read_synthetic_config
@@ -30,9 +31,11 @@ from .patterns import (
     resolve_team,
     session_for,
 )
+from .handoff import WorkerReview
 from .provider import ExecutionLimits, ProviderError, SyntheticProvider
-from .quota import read_quota
-from .rotation import MAX_ACCOUNTS, Policy, Rotation, ledger_path, read_policy
+from .quota import Quota, read_quota
+from .rotation import MAX_ACCOUNTS, Policy, Rotation, Seat, ledger_path, read_policy
+from .versions import support_note, supported_range
 from .sessions import SESSION_ENV, require_owner, resolve_session
 from .state_listing import list_runs
 from .workflow import (
@@ -73,14 +76,58 @@ def legacy_main(argv: list[str] | None = None) -> int:
 def _verified_providers() -> list[str]:
     """Live providers on PATH whose version passes the check, as doctor reports them."""
     def probe(name: str) -> str | None:
-        return name if readiness(name)["contract"] in ("verified", "compatible") else None
+        return name if readiness(name).supported else None
 
     found = run_bounded([partial(probe, name) for name in LIVE_PROVIDERS], limit=len(LIVE_PROVIDERS))
     return [name for name in found if name is not None]
 
 
-def _read_seat_quota(seat: LiveProvider) -> object:
+# A run's three stages. The synthetic worker's review is structured, not text.
+TextStages = tuple[Callable[[str], str], Callable[[str], str], Callable[[str], str]]
+ReviewStages = tuple[Callable[[str], str], Callable[[str], WorkerReview], Callable[[WorkerReview], str]]
+
+
+def _read_seat_quota(seat: Seat) -> Quota | None:
     return read_quota(seat.provider, seat.profile)
+
+
+def _byte_limit(settings: dict[str, int | float], key: str, default: int) -> int:
+    """A byte limit from the synthetic settings. ``read_synthetic_config`` checks the file's."""
+    value = settings.get(key, default)
+    if type(value) is not int:
+        raise ValueError(f"{key} must be an integer")
+    return value
+
+
+def _synthetic_limits(settings: dict[str, int | float]) -> ExecutionLimits:
+    defaults = ExecutionLimits()
+    return ExecutionLimits(
+        timeout=settings.get("timeout", defaults.timeout),
+        output_bytes=_byte_limit(settings, "max_output_bytes", defaults.output_bytes),
+        input_bytes=_byte_limit(settings, "max_input_bytes", defaults.input_bytes),
+    )
+
+
+def _synthetic_stages(worker: SyntheticProvider) -> ReviewStages:
+    """The synthetic worker's stages with their real types: text, a review, then text."""
+    def text(reply: str | WorkerReview) -> str:
+        if not isinstance(reply, str):
+            raise ProviderError("malformed_response")
+        return reply
+
+    def plan(task: str) -> str:
+        return text(worker.run("plan", task))
+
+    def review(plan_text: str) -> WorkerReview:
+        reply = worker.run("review", plan_text)
+        if isinstance(reply, str):
+            raise ProviderError("malformed_response")
+        return reply
+
+    def synthesize(feedback: WorkerReview) -> str:
+        return text(worker.run("synthesize", feedback))
+
+    return plan, review, synthesize
 
 
 def _fallback_seat(text: str) -> tuple[str, str | None]:
@@ -265,15 +312,18 @@ def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
             providers = provider_inventory()
             if not args.offline:
                 def probe(name: str, current: str | bool | None) -> dict[str, str | bool | None]:
-                    report = readiness(name)
-                    contract = report["contract"]
-                    supported = contract in ("verified", "compatible")
-                    return {
-                        "version": cast(str | None, report["version"]),
-                        "contract": cast(str | None, contract),
-                        "readiness": "ready" if supported else current,
-                        "enabled": supported,
+                    # The same fresh probe the gate before a run uses (issue #42).
+                    found = readiness(name)
+                    fields: dict[str, str | bool | None] = {
+                        "version": found.version,
+                        "contract": found.contract,
+                        "supported": supported_range(name),
+                        "readiness": "ready" if found.supported else current,
+                        "enabled": found.supported,
                     }
+                    if found.contract == "unsupported_provider_version":
+                        fields["hint"] = support_note(name, found.version)
+                    return fields
 
                 probed = run_bounded(
                     [partial(probe, name, providers[name]["readiness"]) for name in LIVE_PROVIDERS],
@@ -339,21 +389,25 @@ def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
             }
             overrides = {key: value for key, value in overrides.items() if value is not None}
             details = None
+            limits: LiveLimits | ExecutionLimits
+            stages: TextStages | None = None
+            synthetic_stages: ReviewStages | None = None
             if live:
                 if args.config is not None:
                     raise ValueError("--config applies to --provider synthetic")
                 defaults = LiveLimits()
-                limits = LiveLimits(
+                live_limits = LiveLimits(
                     timeout=overrides.get("timeout", defaults.timeout),
                     output_bytes=overrides.get("max_output_bytes", defaults.output_bytes),
                     input_bytes=overrides.get("max_input_bytes", defaults.input_bytes),
                 )
+                limits = live_limits
                 total = overrides.get("total_timeout")
                 if total is not None and not 0 < total <= 4 * 3600:
                     raise ValueError("total timeout must be greater than 0 and at most 14400 seconds")
                 deadline = None if total is None else monotonic() + total
                 def make(name: str, profile: str | None) -> LiveProvider:
-                    return LiveProvider(name, limits, args.workspace, profile, deadline)
+                    return LiveProvider(name, live_limits, args.workspace, profile, deadline)
 
                 session: LiveSession
                 if team is not None and team.pattern != "review":
@@ -415,14 +469,9 @@ def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
             elif args.provider:
                 settings = read_synthetic_config(args.config) if args.config is not None else {}
                 settings.update(overrides)
-                defaults = ExecutionLimits()
-                limits = ExecutionLimits(
-                    timeout=settings.get("timeout", defaults.timeout),
-                    output_bytes=settings.get("max_output_bytes", defaults.output_bytes),
-                    input_bytes=settings.get("max_input_bytes", defaults.input_bytes),
-                )
-                provider = SyntheticProvider(limits, total_timeout=settings.get("total_timeout"))
-                stages = tuple(partial(provider.run, stage) for stage in STAGES)
+                limits = _synthetic_limits(settings)
+                synthetic = SyntheticProvider(limits, total_timeout=settings.get("total_timeout"))
+                synthetic_stages = _synthetic_stages(synthetic)
             else:
                 if overrides or args.config is not None:
                     raise ValueError("execution configuration requires --provider")
@@ -484,7 +533,7 @@ def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
                         "stage_timeout": limits.timeout,
                         "stage_output_bytes": limits.output_bytes,
                         "stage_input_bytes": limits.input_bytes,
-                        "total_timeout": provider.total_timeout,
+                        "total_timeout": synthetic.total_timeout,
                     }
                     # Provider stages use a controller temp dir, not the repo cwd.
                     result["workspace"] = "temporary"
@@ -492,13 +541,11 @@ def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
                 if live:
                     # Reject an unsupported CLI before a run record is created.
                     session.task = args.task
-                    for provider in session.seats():
+                    for seat in session.seats():
                         try:
-                            provider.prepare()
+                            seat.prepare()
                         except ProviderError as error:
-                            raise ValueError(
-                                f"{provider.provider} is not ready: {error}. Run firstchair doctor"
-                            ) from None
+                            raise ValueError(seat.not_ready(error)) from None
                 if live and isinstance(session, PatternSession):
                     result = run_steps(
                         args.task, args.state_dir, steps, pattern=session.pattern, details=details,
@@ -506,12 +553,21 @@ def main(argv: list[str] | None = None, prog: str = "firstchair") -> int:
                         session=resolve_session(args.session, create=True),
                     )
                 else:
-                    result = run_workflow(
-                        args.task, args.state_dir, *stages, details=details,
-                        provider=args.provider or "demo",
-                        prelude=session.details() if live else None,
-                        session=resolve_session(args.session, create=True),
-                    )
+                    prelude = session.details() if live else None
+                    owner = resolve_session(args.session, create=True)
+                    name = args.provider or "demo"
+                    if synthetic_stages is not None:
+                        result = run_workflow(
+                            args.task, args.state_dir, *synthetic_stages, details=details,
+                            provider=name, prelude=prelude, session=owner,
+                        )
+                    elif stages is not None:
+                        result = run_workflow(
+                            args.task, args.state_dir, *stages, details=details,
+                            provider=name, prelude=prelude, session=owner,
+                        )
+                    else:
+                        raise ValueError("run has no stages")
         elif args.command == "resume":
             result = _resume(args)
         elif args.command == "recover":
@@ -630,15 +686,8 @@ def _resume(args: argparse.Namespace) -> dict[str, object]:
                 "total_timeout": args.total_timeout,
             }.items() if value is not None
         }
-        defaults = ExecutionLimits()
-        limits = ExecutionLimits(
-            timeout=overrides.get("timeout", defaults.timeout),
-            output_bytes=overrides.get("max_output_bytes", defaults.output_bytes),
-            input_bytes=overrides.get("max_input_bytes", defaults.input_bytes),
-        )
-        synthetic = SyntheticProvider(limits, total_timeout=overrides.get("total_timeout"))
-        stages = tuple(partial(synthetic.run, stage) for stage in STAGES)
-        return continue_workflow(args.state_dir, args.run_id, *stages, session=owner)
+        synthetic = SyntheticProvider(_synthetic_limits(overrides), total_timeout=overrides.get("total_timeout"))
+        return continue_workflow(args.state_dir, args.run_id, *_synthetic_stages(synthetic), session=owner)
     if provider_name not in LIVE_PROVIDERS:
         raise ValueError("run has no saved provider")
     record_pattern(record)
@@ -650,9 +699,7 @@ def _resume(args: argparse.Namespace) -> dict[str, object]:
         try:
             seat.prepare()
         except ProviderError as error:
-            raise ValueError(
-                f"{seat.provider} is not ready: {error}. Run firstchair doctor"
-            ) from None
+            raise ValueError(seat.not_ready(error)) from None
     if isinstance(session, PatternSession):
         return continue_steps(
             args.state_dir, args.run_id, session.steps(), details=session.details, session=owner,

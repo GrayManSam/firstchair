@@ -32,6 +32,7 @@ import time
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
 from typing import Protocol
 
@@ -116,6 +117,24 @@ def _locked(path: Path) -> Generator[None]:
         os.close(handle)
 
 
+# One use of an account: when, and the tokens it sent when they were measured.
+Event = tuple[float, int | None]
+
+
+def read_event(event: object) -> Event | None:
+    """One ledger event, or None when its shape is wrong. A bool is not a number here."""
+    if not isinstance(event, list) or len(event) != 2:
+        return None
+    when, tokens = event
+    if isinstance(when, bool) or not isinstance(when, (int, float)) or not math.isfinite(when):
+        return None
+    if tokens is None:
+        return when, None
+    if isinstance(tokens, bool) or not isinstance(tokens, int) or not 0 <= tokens <= MAX_TOKEN_COUNT:
+        return None
+    return when, tokens
+
+
 def read_ledger(path: Path) -> dict[str, dict[str, object]]:
     """Return the accounts in the ledger. A ledger that cannot be trusted is refused."""
     try:
@@ -130,13 +149,8 @@ def read_ledger(path: Path) -> dict[str, dict[str, object]]:
     for entry in accounts.values():
         if not isinstance(entry, dict) or not isinstance(entry.get("events"), list):
             raise ValueError("invalid account ledger")
-        for event in entry["events"]:
-            if (
-                not isinstance(event, list) or len(event) != 2
-                or type(event[0]) not in (int, float) or not math.isfinite(event[0])
-                or not (event[1] is None or (type(event[1]) is int and 0 <= event[1] <= MAX_TOKEN_COUNT))
-            ):
-                raise ValueError("invalid account ledger")
+        if any(read_event(event) is None for event in entry["events"]):
+            raise ValueError("invalid account ledger")
         until = entry.get("cooldown_until")
         if until is not None and (type(until) not in (int, float) or not math.isfinite(until)):
             raise ValueError("invalid account ledger")
@@ -150,12 +164,20 @@ def read_ledger(path: Path) -> dict[str, dict[str, object]]:
     return accounts
 
 
+def recent_events(entry: dict[str, object], since: float) -> list[Event]:
+    """The entry's events after ``since``, each checked the way ``read_ledger`` checks it."""
+    saved = entry.get("events")
+    events = (read_event(event) for event in (saved if isinstance(saved, list) else ()))
+    return [event for event in events if event is not None and event[0] > since]
+
+
 def rests(error: str) -> bool:
     """True when a failure should keep rotation off the account for a while.
 
     Running out of usage passes with time. A refused sign-in does not, but a
     rest stops rotation from sending every stage to it until someone signs in
-    again, which clears the rest.
+    again, which clears the rest. A plain ``provider_exit`` may be a crash,
+    not the account, so it moves the stage on but rests nothing.
     """
     return is_transient(error) or error == "authorization_failed"
 
@@ -168,7 +190,7 @@ def record(
     with _locked(path):
         accounts = read_ledger(path)
         entry = accounts.setdefault(key, {"events": [], "cooldown_until": None, "last_error": None})
-        events = [event for event in entry["events"] if event[0] > now - policy.window_seconds]  # type: ignore[union-attr]
+        events = recent_events(entry, now - policy.window_seconds)
         if error is not None:
             if rests(error):
                 entry["cooldown_until"] = now + policy.cooldown_seconds
@@ -177,10 +199,10 @@ def record(
             tokens = None
             if usage is not None and usage.provenance == "measured":
                 tokens = (usage.input_tokens or 0) + (usage.output_tokens or 0)
-            events.append([now, tokens])
+            events.append((now, tokens))
             entry["cooldown_until"] = None
             entry["last_error"] = None
-        entry["events"] = events[-_MAX_EVENTS:]
+        entry["events"] = [list(event) for event in events[-_MAX_EVENTS:]]
         save(path, {"schema_version": 1, "accounts": accounts})
 
 
@@ -216,7 +238,7 @@ def standing(
 ) -> dict[str, object]:
     """What Firstchair knows about one account inside the window."""
     entry = accounts.get(key, {})
-    events = [event for event in entry.get("events", []) if event[0] > now - policy.window_seconds]  # type: ignore[union-attr]
+    events = recent_events(entry, now - policy.window_seconds)
     tokens = sum(event[1] or 0 for event in events)
     until = entry.get("cooldown_until")
     cooling = max(0.0, until - now) if isinstance(until, (int, float)) else 0.0
@@ -334,7 +356,7 @@ class Rotation:
         readings: dict[str, Quota] = {}
         for start in range(0, len(keys), 4):
             wave = keys[start:start + 4]
-            found = run_bounded([lambda key=key: reader(stale[key]) for key in wave], limit=len(wave))
+            found = run_bounded([partial(reader, stale[key]) for key in wave], limit=len(wave))
             readings.update({key: quota for key, quota in zip(wave, found) if quota is not None})
             self.unreadable.update(key for key, quota in zip(wave, found) if quota is None)
         store_quota(self.path, readings)

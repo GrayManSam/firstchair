@@ -46,11 +46,22 @@ DEVICE_AUTH = {"codex": "--device-auth", "grok": "--device-auth", "copilot": "--
 # Checked through the account panel of the CLI's own /usage screen, which needs
 # a working sign-in and sends no prompt.
 USAGE_CHECKED = ("copilot", "agy")
+# `auth check --probe` asks for this exact reply, so only a working sign-in passes.
+SMOKE_REPLY = "FIRSTCHAIR_SMOKE_OK"
+SMOKE_PROMPT = f"Reply with exactly {SMOKE_REPLY}. Do not use any tools."
 CLAUDE_PROBE = (
-    "claude", "-p", "Reply with exactly FIRSTCHAIR_SMOKE_OK. Do not use any tools.",
+    "claude", "-p", SMOKE_PROMPT,
     "--tools", "", "--setting-sources", "", "--no-session-persistence",
     "--output-format", "json",
 )
+# Providers whose probe runs one read-only turn through the same adapter a
+# run uses. Codex's `login status` only sees that credentials exist, so a
+# revoked refresh token still reads as signed in (issue #41).
+LIVE_PROBED = ("codex",)
+PROBED = ("claude", *LIVE_PROBED)
+PROBE_NOTICE = "--probe is available for Claude Code and Codex"
+# Seconds a live probe may take. A Codex turn starts slower than `claude -p`.
+LIVE_PROBE_TIMEOUT = 120.0
 CHECK = {
     "codex": ("codex", "login", "status"),
     "claude": ("claude", "auth", "status", "--json"),
@@ -148,6 +159,23 @@ def claude_failure(stdout: str) -> str:
     from .claude_json import status_code
 
     return status_code(data.get("api_error_status")) or "provider_exit"
+
+
+def live_probe(provider: str, profile: str | None) -> str:
+    """``ready`` when one read-only turn returns the fixed reply, else the failure code.
+
+    The turn runs through the live adapter, with the same version gate,
+    environment and failure classes as a run, so the probe and a run agree.
+    """
+    from .live import LiveLimits, LiveProvider  # live imports this module.
+    from .provider import ProviderError
+
+    seat = LiveProvider(provider, LiveLimits(timeout=LIVE_PROBE_TIMEOUT), profile=profile)
+    try:
+        reply = seat.ask(SMOKE_PROMPT)
+    except ProviderError as error:
+        return str(error)
+    return "ready" if reply.text.strip() == SMOKE_REPLY else "malformed_response"
 
 
 def list_profiles(*, include_cswap: bool = True) -> list[dict[str, str]]:
@@ -1017,7 +1045,8 @@ def _use_copilot(
             raise ValueError(f"{default_path} is a symbolic link; make it a regular file first")
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
         current = _read_auth(default_path, follow=False)
-        header, config = b"", {}
+        header: bytes = b""
+        config: dict[str, object] = {}
         if current is not None:
             try:
                 header, config = split_jsonc(current[0])
@@ -1354,7 +1383,10 @@ def configure_parser(parser: argparse.ArgumentParser) -> None:
     check = commands.add_parser("check", help="Check a login without printing account information")
     check.add_argument("provider", choices=CHECK)
     check.add_argument("profile", nargs="?")
-    check.add_argument("--probe", action="store_true", help="Also test Claude inference with a fixed prompt")
+    check.add_argument(
+        "--probe", action="store_true",
+        help="Also test Claude or Codex inference with a fixed prompt, so a revoked sign-in fails",
+    )
     commands.add_parser("list", help="List local profile aliases")
     usage = commands.add_parser("usage", help="Show what Firstchair sent through each account, and cooldowns")
     usage.add_argument("--window", type=float, default=5 * 3600.0, help="Seconds to look back (default 18000)")
@@ -1555,7 +1587,9 @@ def execute(args: argparse.Namespace) -> int:
                 from .quota import READERS, read_quota
 
                 # Named sign-ins, plus the default sign-in of each provider that can be asked.
-                targets = [(item["provider"], item["profile"]) for item in list_profiles()]
+                targets: list[tuple[str, str | None]] = [
+                    (item["provider"], item["profile"]) for item in list_profiles()
+                ]
                 targets += [(provider, None) for provider in READERS if shutil.which(provider)]
                 readings = {
                     rotation.account_key(provider, profile): quota
@@ -1568,7 +1602,7 @@ def execute(args: argparse.Namespace) -> int:
                 *ledger,
                 *(rotation.account_key(item["provider"], item["profile"]) for item in list_profiles()),
             })
-            now = rotation.time.time()
+            now = time.time()
             print(json.dumps({
                 "window_seconds": policy.window_seconds,
                 "accounts": [rotation.standing(key, ledger, policy, now) for key in keys],
@@ -1582,7 +1616,7 @@ def execute(args: argparse.Namespace) -> int:
             raise ValueError(f"{provider} uses its native sign-in URL and browser code over SSH")
         if not login and provider in USAGE_CHECKED:
             if args.probe:
-                raise ValueError("--probe is available for Claude Code")
+                raise ValueError(PROBE_NOTICE)
             from .quota import read_quota
 
             ready = read_quota(provider, args.profile) is not None
@@ -1591,8 +1625,12 @@ def execute(args: argparse.Namespace) -> int:
         if login and not sys.stdin.isatty():
             raise ValueError("open a terminal to complete the provider's interactive sign-in")
         probe = not login and args.probe
-        if probe and provider != "claude":
-            raise ValueError("--probe is available for Claude Code")
+        if probe and provider not in PROBED:
+            raise ValueError(PROBE_NOTICE)
+        if probe and provider in LIVE_PROBED:
+            status = live_probe(provider, args.profile)
+            print(json.dumps({"provider": provider, "status": status}))
+            return int(status != "ready")
         env = account_environment(provider, args.profile, create=login) if args.profile is not None else None
         with tempfile.TemporaryDirectory(prefix="firstchair-auth-") as cwd:
             if login:
@@ -1622,7 +1660,7 @@ def execute(args: argparse.Namespace) -> int:
                 data = None
             ready = (result.returncode == 0 and isinstance(data, dict)
                      and data.get("type") == "result" and data.get("is_error") is False
-                     and data.get("result") == "FIRSTCHAIR_SMOKE_OK")
+                     and data.get("result") == SMOKE_REPLY)
             status = "ready" if ready else reason
             print(json.dumps({"provider": provider, "status": status}))
             return int(not ready)

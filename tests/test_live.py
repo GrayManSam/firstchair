@@ -535,7 +535,26 @@ class LiveFailoverTests(unittest.TestCase):
             session.review("plan")
         self.assertEqual(len(lead.prompts), 1)
         self.assertEqual(len(reviewer.prompts), 1)
-        self.assertEqual(session.exhausted, [])
+        # The failed account is on the record, as issue #41 asks.
+        self.assertEqual(
+            session.exhausted,
+            [{"provider": "claude", "profile": None, "error": "authorization_failed", "stage": "review"}],
+        )
+
+    def test_fallback_walks_the_named_accounts_after_a_failed_sign_in(self):
+        # Issue #41: --profile personal --fallback codex:profile-b stopped
+        # after one attempt. Every named account of the provider is tried.
+        personal = _Seat("codex", "personal", [ProviderError("provider_exit")])
+        second = _Seat("codex", "profile-b", [ProviderError("authorization_failed")])
+        hello = _Seat("codex", "hello-county", ["plan"])
+        session = LiveSession(personal, personal, (second, hello))
+        self.assertEqual(session.plan("task"), "plan")
+        self.assertEqual(session.stages["plan"]["profile"], "hello-county")
+        self.assertEqual(session.attempted, 3)
+        self.assertEqual(
+            [(item["profile"], item["error"]) for item in session.exhausted],
+            [("personal", "provider_exit"), ("profile-b", "authorization_failed")],
+        )
 
     def test_one_remaining_provider_does_every_later_stage(self):
         claude = _Seat("claude", replies=[ProviderError("rate_limited")])

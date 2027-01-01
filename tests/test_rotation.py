@@ -10,8 +10,8 @@ from firstchair.live import LiveSession
 from firstchair.provider import ProviderError
 from firstchair.quota import Quota, Window, parse_claude_stream, parse_codex_rate_limits, read_record
 from firstchair.rotation import (
-    Policy, Rotation, account_key, clear_cooldowns, rank, read_ledger, read_policy, record, standing,
-    store_quota,
+    Policy, Rotation, account_key, clear_cooldowns, rank, read_ledger, read_policy, recent_events, record,
+    standing, store_quota,
 )
 from firstchair.usage import Reply, Usage
 
@@ -122,12 +122,21 @@ class RotationTests(unittest.TestCase):
         record(self.ledger, "codex", policy, now=self.now + 101, usage=Usage("measured", 1, 0))
         self.assertEqual(len(read_ledger(self.ledger)["codex"]["events"]), 1)
 
+    def test_recent_events_apply_the_same_rules_as_the_ledger(self):
+        entry: dict[str, object] = {"events": [
+            [self.now, 5], [self.now, None], [self.now, True], [self.now, -1], [float("inf"), 1],
+            [self.now - 500, 3], [self.now], "event",
+        ]}
+        self.assertEqual(recent_events(entry, self.now - 100), [(self.now, 5), (self.now, None)])
+        self.assertEqual(recent_events({"events": "none"}, 0), [])
+
     def test_a_ledger_that_cannot_be_trusted_is_refused(self):
         for label, payload in (
             ("not json", "{"), ("list", "[]"), ("version", '{"schema_version": 2, "accounts": {}}'),
             ("entry", '{"schema_version": 1, "accounts": {"codex": []}}'),
             ("event", '{"schema_version": 1, "accounts": {"codex": {"events": [[1, -5]]}}}'),
             ("bool", '{"schema_version": 1, "accounts": {"codex": {"events": [[1, true]]}}}'),
+            ("bool time", '{"schema_version": 1, "accounts": {"codex": {"events": [[true, 5]]}}}'),
             ("cooldown", '{"schema_version": 1, "accounts": {"codex": {"events": [], "cooldown_until": "soon"}}}'),
         ):
             with self.subTest(label=label):
@@ -365,6 +374,45 @@ class RotationTests(unittest.TestCase):
                     {"windows": [], "allowed": 1, "observed_at": 1}, {"windows": [], "allowed": None, "observed_at": "now"}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 read_record(bad)
+
+    def test_a_failed_sign_in_moves_the_stage_to_the_next_account_of_that_provider(self):
+        # Issue #41: a revoked default Codex sign-in ended the run with
+        # attempted 1 and exhausted [] although two working profiles existed.
+        policy = Policy(cooldown_seconds=900)
+        for code in ("provider_exit", "authorization_failed"):
+            with self.subTest(code=code):
+                self.ledger.unlink(missing_ok=True)
+                revoked = Seat("codex", None, [ProviderError(code)])
+                good = Seat("codex", "hello-county", [measured("draft", 5)])
+                spare = Seat("codex", "profile-a", [measured("draft", 5)])
+                critic = Seat("grok", None)
+                session = LiveSession(
+                    revoked, critic, (good, spare), rotation=Rotation(self.ledger, policy, self.clock),
+                )
+                self.assertEqual(session.plan("task"), "draft")
+                self.assertEqual(session.stages["plan"]["profile"], "hello-county")
+                self.assertEqual(session.attempted, 2)
+                self.assertEqual(
+                    session.exhausted,
+                    [{"provider": "codex", "profile": None, "error": code, "stage": "plan"}],
+                )
+                self.assertEqual(critic.prompts, [])
+                # A refused sign-in rests the account. A plain exit may be a
+                # crash, so it only moves the stage on, as for delegate workers.
+                self.assertEqual(standing("codex", read_ledger(self.ledger), policy, self.now)["status"],
+                                 "cooling_down" if code == "authorization_failed" else "ready")
+
+    def test_a_failed_sign_in_never_hands_the_stage_to_another_provider(self):
+        policy = Policy()
+        revoked = Seat("codex", None, [ProviderError("provider_exit")])
+        broken = Seat("codex", "personal", [ProviderError("authorization_failed")])
+        critic = Seat("grok", None, [measured("draft", 5)])
+        session = LiveSession(revoked, critic, (broken,), rotation=Rotation(self.ledger, policy, self.clock))
+        with self.assertRaisesRegex(ProviderError, "^authorization_failed$"):
+            session.plan("task")
+        self.assertEqual(critic.prompts, [])
+        self.assertEqual(session.attempted, 2)
+        self.assertEqual([item["profile"] for item in session.exhausted], [None, "personal"])
 
     def test_without_rotation_a_run_records_no_selection(self):
         seat = Seat("codex", None, [measured("plan", 5)])
